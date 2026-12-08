@@ -7,31 +7,35 @@ local M = {}
 ---@class VantageStatusGroup
 ---@field key string
 ---@field title string
+---@field highlight string
 
 ---Groups in the order the sidebar lists them.
 ---@type VantageStatusGroup[]
 M.GROUPS = {
-	{ key = "pending", title = "Pending" },
-	{ key = "needs_you", title = "Needs you" },
-	{ key = "with_agent", title = "With the agent" },
-	{ key = "answered", title = "Answered" },
-	{ key = "cancelled", title = "Cancelled" },
-	{ key = "other", title = "Other" },
+	{ key = "pending", title = "Pending", highlight = "DiagnosticHint" },
+	{ key = "needs_you", title = "Needs you", highlight = "DiagnosticWarn" },
+	{ key = "with_agent", title = "With the agent", highlight = "DiagnosticInfo" },
+	{ key = "answered", title = "Answered", highlight = "DiagnosticOk" },
+	{ key = "cancelled", title = "Cancelled", highlight = "Comment" },
+	{ key = "other", title = "Other", highlight = "Comment" },
 }
 
-local INFO = {
-	pending = { group = "pending", highlight = "DiagnosticHint" },
-	["needs-input"] = { group = "needs_you", highlight = "DiagnosticWarn" },
-	declined = { group = "needs_you", highlight = "DiagnosticWarn" },
-	failed = { group = "needs_you", highlight = "DiagnosticWarn" },
-	sent = { group = "with_agent", highlight = "DiagnosticInfo" },
-	working = { group = "with_agent", highlight = "DiagnosticInfo" },
-	answered = { group = "answered", highlight = "DiagnosticOk" },
-	done = { group = "answered", highlight = "DiagnosticOk" },
-	cancelled = { group = "cancelled", highlight = "Comment" },
+local GROUP_OF = {
+	pending = "pending",
+	["needs-input"] = "needs_you",
+	declined = "needs_you",
+	failed = "needs_you",
+	sent = "with_agent",
+	working = "with_agent",
+	answered = "answered",
+	done = "answered",
+	cancelled = "cancelled",
 }
 
-local UNKNOWN = { group = "other", highlight = "Comment" }
+local HIGHLIGHT = {}
+for _, group in ipairs(M.GROUPS) do
+	HIGHLIGHT[group.key] = group.highlight
+end
 
 ---Every known status, in display order.
 M.ORDER = { "pending", "needs-input", "declined", "failed", "sent", "working", "answered", "done", "cancelled" }
@@ -39,13 +43,13 @@ M.ORDER = { "pending", "needs-input", "declined", "failed", "sent", "working", "
 ---@param status string
 ---@return string group key from M.GROUPS
 function M.group(status)
-	return (INFO[status] or UNKNOWN).group
+	return GROUP_OF[status] or "other"
 end
 
 ---@param status string
 ---@return string highlight group
 function M.highlight(status)
-	return (INFO[status] or UNKNOWN).highlight
+	return HIGHLIGHT[M.group(status)]
 end
 
 ---The agent owes a reply: the request is sent or being worked on.

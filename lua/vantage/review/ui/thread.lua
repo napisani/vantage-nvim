@@ -68,11 +68,34 @@ function M.lines(thread)
 	return lines
 end
 
+local function scroll_to_end(buf)
+	local last = vim.api.nvim_buf_line_count(buf)
+	for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+		vim.api.nvim_win_set_cursor(win, { last, 0 })
+	end
+end
+
+-- Every review change refills every thread buffer, so only a real change to
+-- this one may pull its reader down to the newest line.
 local function fill(buf, thread)
+	local lines = M.lines(thread)
+	if vim.deep_equal(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false)) then
+		return
+	end
 	vim.bo[buf].modifiable = true
-	vim.api.nvim_buf_set_lines(buf, 0, -1, false, M.lines(thread))
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 	vim.bo[buf].modifiable = false
 	vim.bo[buf].modified = false
+	scroll_to_end(buf)
+end
+
+-- A height of at most 1 is a share of the editor's lines; above 1 it is rows.
+local function split_height()
+	local height = config().thread_split_height or 0.33
+	if height <= 1 then
+		return math.max(5, math.floor(vim.o.lines * height))
+	end
+	return height
 end
 
 local function thread_buffer(id)
@@ -165,7 +188,7 @@ function M.open(id)
 	if split_win and vim.api.nvim_win_is_valid(split_win) then
 		vim.api.nvim_win_set_buf(split_win, buf)
 	else
-		vim.cmd("botright " .. tostring(config().thread_split_height or 15) .. "split")
+		vim.cmd("botright " .. tostring(split_height()) .. "split")
 		split_win = vim.api.nvim_get_current_win()
 		vim.api.nvim_win_set_buf(split_win, buf)
 		vim.wo[split_win].winfixheight = true
@@ -175,6 +198,7 @@ function M.open(id)
 			vim.api.nvim_set_current_win(from)
 		end
 	end
+	scroll_to_end(buf)
 	return buf
 end
 

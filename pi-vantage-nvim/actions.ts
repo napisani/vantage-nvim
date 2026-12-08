@@ -36,7 +36,7 @@ const AnnotateRequestSchema = Type.Object({
 const action = <T extends string, P extends TProperties>(type: T, properties: P) => Type.Object({ type: Type.Literal(type), ...properties });
 
 const ACTIONS = {
-  ask: action("ask", { anchor: Type.Optional(AnchorSchema), text: Text, lens: Lens, preset: Type.Optional(Type.Literal("explain")) }),
+  ask: action("ask", { anchor: Type.Optional(AnchorSchema), text: Text, lens: Lens, preset: Type.Optional(Type.Union([Type.Literal("explain"), Type.Literal("search")])) }),
   request: action("request", { anchor: Type.Optional(AnchorSchema), text: Text, lens: Lens, sendNow: Type.Optional(Type.Boolean()) }),
   edit: action("edit", { threadId: ThreadIdSchema, text: Text }),
   delete: action("delete", { threadId: ThreadIdSchema }),

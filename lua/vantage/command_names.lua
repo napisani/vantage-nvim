@@ -3,6 +3,7 @@ local CommandNames = {
 	clear_lens = "VantageClearLens",
 	ask = "VantageAsk",
 	explain = "VantageExplain",
+	search = "VantageSearch",
 	request = "VantageRequest",
 	request_now = "VantageRequestNow",
 	send_round = "VantageSendRound",
@@ -39,6 +40,7 @@ local CommandNames = {
 	history_clear_workspace = "VantageHistoryClearWorkspace",
 	history_clear_all = "VantageHistoryClearAll",
 	monitor = "VantageMonitor",
+	turn_diff = "VantageTurnDiff",
 }
 
 CommandNames.all = {}

@@ -157,6 +157,21 @@ test("vantage.explain called from a visual-mode Lua keymap sends the selection",
 	assert(captured[1].anchor.path:match("nvim/tests/explain%-selection%.lua$"), captured[1].anchor.path)
 end)
 
+test("vantage.search sends the query as a search preset", function()
+	local vantage = require("vantage")
+
+	local captured = capture_actions(function()
+		vantage.setup({})
+		lua_buffer({ "local a = 1" })
+		vantage.search({ args = "where is a defined", workspace = true })
+	end)
+
+	eq(captured[1].type, "ask")
+	eq(captured[1].preset, "search")
+	eq(captured[1].text, "where is a defined")
+	eq(captured[1].anchor, nil)
+end)
+
 test("vantage.context captures a live visual selection", function()
 	local vantage = require("vantage")
 

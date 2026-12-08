@@ -67,7 +67,7 @@ interface ThreadBase {
 export interface QuestionThread extends ThreadBase {
   kind: "question";
   status: QuestionStatus;
-  preset?: "explain";
+  preset?: "explain" | "search";
 }
 
 export interface ChangeRequest extends ThreadBase {
@@ -105,6 +105,22 @@ export interface Tour {
   createdAt: Iso;
 }
 
+/** One agent run, with the working tree before and after it as snapshot commits. */
+export interface Turn {
+  /** Counts up from 1 for the session; trimmed turns keep their numbers. */
+  n: number;
+  /** First line of what started the run: the user's prompt or a Vantage message. */
+  prompt: string;
+  start: string;
+  startedAt: Iso;
+  /** Absent while the run is going. */
+  end?: string;
+  endedAt?: Iso;
+}
+
+/** Turns kept in state; older snapshots stay in git until their refs expire. */
+export const MAX_TURNS = 50;
+
 /** A message the extension queued for the agent, until the agent has seen it. */
 export interface Outgoing {
   messageId: string;
@@ -124,6 +140,8 @@ export interface ReviewState {
   nextId: { Q: number; R: number; W: number; T: number; tour: number; message: number };
   round: number;
   outbox: Outgoing[];
+  /** Oldest first, at most MAX_TURNS. */
+  turns: Turn[];
   /** Not persisted; set from Pi events. */
   agent: { busy: boolean; sessionId: string; sessionName?: string };
 }
@@ -153,7 +171,9 @@ export type ReviewEvent =
   | { type: "tour.published"; tour: Tour; at: Iso }
   | { type: "tours.cleared"; kind?: Tour["kind"]; at: Iso }
   | { type: "base.set"; base: ReviewBase; at: Iso }
-  | { type: "base.cleared"; at: Iso };
+  | { type: "base.cleared"; at: Iso }
+  | { type: "turn.started"; turn: Turn }
+  | { type: "turn.ended"; n: number; end: string; at: Iso };
 
 export function emptyState(sessionId = ""): ReviewState {
   return {
@@ -165,6 +185,7 @@ export function emptyState(sessionId = ""): ReviewState {
     nextId: { Q: 1, R: 1, W: 1, T: 1, tour: 1, message: 1 },
     round: 0,
     outbox: [],
+    turns: [],
     agent: { busy: false, sessionId },
   };
 }
@@ -387,6 +408,21 @@ const handlers = {
   },
   "base.cleared": (state) => {
     state.base = null;
+  },
+  "turn.started": (state, { turn }) => {
+    const last = state.turns.at(-1);
+    if (last && turn.n <= last.n) {
+      throw new ReviewError("invalid", `turn ${turn.n} is not after turn ${last.n}`);
+    }
+    state.turns = [...state.turns, turn].slice(-MAX_TURNS);
+  },
+  "turn.ended": (state, e) => {
+    const turn = state.turns.find((t) => t.n === e.n);
+    if (!turn || turn.end) {
+      throw new ReviewError("bad-transition", `turn ${e.n} is not running`);
+    }
+    turn.end = e.end;
+    turn.endedAt = e.at;
   },
 } satisfies Handlers;
 

@@ -173,6 +173,12 @@ function M.sidebar()
 	return commands.sidebar()
 end
 
+---`:VantageSearch [query]`. Asks the agent to search the workspace by meaning;
+---the locations it finds load into quickfix when it answers.
+function M.search(opts)
+	commands.search(opts or {})
+end
+
 ---`:VantageWalkthrough`. Asks the agent for a walkthrough, starting from the
 ---selected lines when there are any.
 function M.walkthrough(opts)
@@ -212,6 +218,20 @@ end
 ---`:VantageReviewFiles`. Picks a file changed against the base and opens it.
 function M.review_files()
 	commands.review_files()
+end
+
+---`:VantageTurnDiff [count|all]`. Compares the working tree before and after
+---the agent's recent turns and hands it to `turns.open`. `opts.count` is a
+---number or "all"; without it a picker offers all turns, then the last 1 to n-1.
+function M.turn_diff(opts)
+	commands.turn_diff(opts or {})
+end
+
+---The turn-diff choices for the connected session, for a picker of your own.
+---Each is a comparison table to pass to `require("vantage.turn_diff").open`.
+---@return VantageTurnComparison[]
+function M.turns()
+	return require("vantage.turn_diff").entries()
 end
 
 ---`:VantageAnnotate [scope] [max]`.

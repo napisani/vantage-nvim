@@ -26,6 +26,16 @@ test("ask creates Q1, wakes the agent once with the question, and activates repl
   );
 });
 
+test("a search preset asks for ranked locations as refs", () => {
+  const { pi, review, client } = setup();
+  review.handleAction(client, decodeAction({ type: "ask", text: "where are uploads retried", preset: "search" }));
+  const message = pi.last();
+  assert.match(message.content, /^Vantage · search Q1 about the workspace as a whole/);
+  assert.match(message.content, /Query: where are uploads retried/);
+  assert.match(message.content, /by meaning/);
+  assert.match(message.content, /vantage_answer \(threadId "Q1"\)/);
+});
+
 test("questions name the review base diff when one is set", () => {
   const { pi, review, client } = setup();
   review.handleAction(client, decodeAction({ type: "setBase", base: { ref: "main", mergeBase: "c".repeat(40), target: { kind: "worktree" } } }));

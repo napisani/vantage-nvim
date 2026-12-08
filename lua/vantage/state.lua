@@ -21,7 +21,7 @@ local M = {}
 
 ---@class VantageReviewConfig
 ---@field sign_text? string Sign on anchored lines. Default "▍".
----@field thread_split_height? integer Default 15.
+---@field thread_split_height? number Rows, or a share of the editor height when at most 1. Default 0.33.
 ---@field sidebar_width? integer Default 40.
 ---@field annotate_timeout_ms? integer Give up on an annotate request after this long. Default 300000.
 ---@field keymaps? { thread?: VantageReviewThreadKeymaps, sidebar?: VantageReviewSidebarKeymaps }
@@ -87,6 +87,9 @@ local M = {}
 ---@field line integer? First changed line, nil when unknown or not applicable.
 ---@field deleted boolean The path no longer exists on disk.
 
+---@class VantageTurnsConfig
+---@field open? fun(comparison: VantageTurnComparison) Shows a turn diff. Default: `git diff` in a new tab. Set it to use a diff plugin; Vantage never names one.
+
 ---@class VantageHistoryConfig
 ---@field enabled? boolean Record and cycle prompt history. Default true.
 ---@field limit? integer Entries kept. Default 50.
@@ -114,6 +117,7 @@ local M = {}
 ---@field composition? VantageCompositionConfig Staging-buffer behavior.
 ---@field history? VantageHistoryConfig Prompt history recording and cycling.
 ---@field monitor? VantageMonitorConfig Monitor-mode change detection and presentation.
+---@field turns? VantageTurnsConfig How turn diffs are shown.
 ---@field ui? VantageUiConfig UI hints passed to Neovim's standard UI APIs.
 ---@field debug? VantageDebugConfig
 
@@ -121,7 +125,7 @@ local function default_config()
 	return {
 		review = {
 			sign_text = "▍",
-			thread_split_height = 15,
+			thread_split_height = 0.33,
 			sidebar_width = 40,
 			annotate_timeout_ms = 300000,
 			keymaps = {
@@ -154,6 +158,10 @@ local function default_config()
 			source = nil,
 			render = nil,
 			on_stop = nil,
+		},
+		turns = {
+			-- nil = `git diff` in a new tab, so no diff plugin is required.
+			open = nil,
 		},
 		ui = {
 			keybind_hints = true,

@@ -28,6 +28,6 @@ test("review config has defaults that setup can override", function()
 	require("vantage").setup({ review = { sidebar_width = 50 } })
 	local review = require("vantage.state").config.review
 	eq(review.sidebar_width, 50)
-	eq(review.thread_split_height, 15)
+	eq(review.thread_split_height, 0.33)
 	require("vantage").setup({})
 end)

@@ -59,16 +59,23 @@ function latest(thread: Thread): string {
   return thread.messages.at(-1)?.text ?? "";
 }
 
+function questionInstruction(thread: QuestionThread): string {
+  if (thread.preset === "search") {
+    return `Search the codebase for what the query describes, by meaning and not only by matching text; do not edit files. Answer with vantage_answer (threadId "${thread.id}"): one or two sentences of markdown, and a ref for every relevant location, best match first, each with a note on why it matches. Give refs only for code you read.`;
+  }
+  return `Read the code; do not edit files. Answer with vantage_answer (threadId "${thread.id}") in two to six sentences of markdown. Add refs for code locations the user should visit.`;
+}
+
 export function question(state: ReviewState, thread: QuestionThread): string {
   return [
-    `${MESSAGE_PREFIX}question ${thread.id} about ${where(thread.anchor)}`,
+    `${MESSAGE_PREFIX}${thread.preset === "search" ? "search" : "question"} ${thread.id} about ${where(thread.anchor)}`,
     ...baseLines(state),
     ...lensLines(thread.lens),
     ...quoted(thread.anchor),
     ...conversation(thread),
-    `Question: ${latest(thread)}`,
+    `${thread.preset === "search" ? "Query" : "Question"}: ${latest(thread)}`,
     "",
-    `Read the code; do not edit files. Answer with vantage_answer (threadId "${thread.id}") in two to six sentences of markdown. Add refs for code locations the user should visit.`,
+    questionInstruction(thread),
   ].join("\n");
 }
 

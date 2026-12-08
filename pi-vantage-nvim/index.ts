@@ -2,10 +2,11 @@
 // Neovim, the reply tools, and the Pi events that drive delivery and busy state.
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Json } from "./actions.ts";
 import { detailsOf, MESSAGE_TYPE, Review, type PiPort, type VantageDetails } from "./review.ts";
 import { socketPath, startServer } from "./server.ts";
+import { Snapshots } from "./snapshots.ts";
 import { ReviewError, type ReviewEvent } from "./state.ts";
 import { replay } from "./store.ts";
 import { TOOLS } from "./tools.ts";
@@ -27,9 +28,20 @@ function eventsOf(ctx: ExtensionContext): ReviewEvent[] {
   return ctx.sessionManager.getBranch().flatMap((entry) => (entry.type === "custom" && entry.customType === ENTRY_TYPE ? [entry.data as ReviewEvent] : []));
 }
 
+/** The first text of a run's starting message, for labelling its turn. */
+function promptOf(event: BeforeAgentStartEvent): string {
+  if (event.messageType === "user") {
+    return event.prompt;
+  }
+  const { content } = event.message;
+  return Array.isArray(content) ? (content.find((part) => part.type === "text")?.text ?? "") : content;
+}
+
 export default function piVantageNvim(pi: ExtensionAPI): void {
   let review: Review | undefined;
   let close: (() => Promise<void>) | undefined;
+  let snapshots: Snapshots | undefined;
+  let prompt = "";
 
   const port = (ctx: ExtensionContext, root: string): PiPort => ({
     sendMessage: (content, details) =>
@@ -52,12 +64,16 @@ export default function piVantageNvim(pi: ExtensionAPI): void {
     await close?.();
     close = undefined;
     review = undefined;
+    snapshots = undefined;
     // Only the interactive TUI serves Neovim; print and RPC runs never advertise a socket.
     if (ctx.mode !== "tui") {
       return;
     }
     const sessionId = ctx.sessionManager.getSessionId();
     const root = workspaceRoot(ctx.cwd);
+    snapshots = new Snapshots(root);
+    // Outside git, or with git failing, turns are simply not recorded.
+    void snapshots.prune().catch(() => undefined);
     const current = new Review(port(ctx, root), replay(eventsOf(ctx), sessionId));
     review = current;
     current.setBusy(!ctx.isIdle());
@@ -75,16 +91,34 @@ export default function piVantageNvim(pi: ExtensionAPI): void {
     await close?.();
     close = undefined;
     review = undefined;
+    snapshots = undefined;
   });
 
-  pi.on("agent_start", (_event, ctx) => {
+  pi.on("before_agent_start", (event) => {
+    prompt = promptOf(event);
+  });
+
+  // Pi awaits agent_start before the first model request, so the snapshot predates every edit of the run.
+  pi.on("agent_start", async (_event, ctx) => {
     review?.setBusy(true);
     status(ctx);
+    const label = prompt;
+    prompt = "";
+    const current = review;
+    const start = await snapshots?.take("vantage: before turn").catch(() => undefined);
+    if (start && current === review) {
+      current?.turnStarted(start, label);
+    }
   });
 
-  pi.on("agent_end", (_event, ctx) => {
+  pi.on("agent_end", async (_event, ctx) => {
     review?.setBusy(false);
     status(ctx);
+    const current = review;
+    const end = await snapshots?.take("vantage: after turn").catch(() => undefined);
+    if (end && current === review) {
+      current?.turnEnded(end);
+    }
   });
 
   pi.on("message_start", (event) => {

@@ -34,6 +34,7 @@ local SPECS = {
 	"annotation_render",
 	"walkthrough",
 	"diff_tour",
+	"turn_diff",
 	"lens",
 
 	-- surfaces

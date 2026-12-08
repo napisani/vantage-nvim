@@ -147,6 +147,13 @@ test("the sidebar groups threads by status and opens one in the bottom split", f
 		local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 		local text = table.concat(lines, "\n")
 		assert(text:find("Pending (1)", 1, true) and text:find("With the agent (1)", 1, true), text)
+		local painted = {}
+		local namespace = vim.api.nvim_get_namespaces().vantage_review_sidebar
+		for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })) do
+			painted[lines[mark[2] + 1]:sub(mark[3] + 1, mark[4].end_col)] = mark[4].hl_group
+		end
+		eq(painted["▍Pending"], "DiagnosticHint")
+		eq(painted["▍With the agent"], "DiagnosticInfo")
 		for index, line in ipairs(lines) do
 			if line:find("R1", 1, true) then
 				vim.api.nvim_win_set_cursor(0, { index, 0 })
@@ -157,6 +164,27 @@ test("the sidebar groups threads by status and opens one in the bottom split", f
 		eq(require("vantage.review.ui.thread").open_id(), "R1")
 		eq(vim.api.nvim_buf_get_name(0):match("vantage://review$") ~= nil, true)
 		require("vantage").sidebar()
+		require("vantage.review.ui.thread").close()
+	end)
+end)
+
+test("the thread split takes a third of the editor and follows the newest reply", function()
+	with_host(function(host, root)
+		open_file(root, "src/upload.ts", 3)
+		require("vantage").ask({ args = "why?" })
+		wait(function()
+			return thread("Q1") ~= nil
+		end, "Q1")
+		local buf = require("vantage.review.ui.thread").open("Q1")
+		local split = vim.fn.win_findbuf(buf)[1]
+		eq(vim.api.nvim_win_get_height(split), math.floor(vim.o.lines * 0.33))
+		vim.api.nvim_win_set_cursor(split, { 1, 0 })
+		local result = host:agent("answer", { threadId = "Q1", text = "First line.\nLast line of the answer." })
+		assert(result.ok, result.error)
+		wait(function()
+			return vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1] == "Last line of the answer."
+		end, "answer rendered")
+		eq(vim.api.nvim_win_get_cursor(split)[1], vim.api.nvim_buf_line_count(buf))
 		require("vantage.review.ui.thread").close()
 	end)
 end)

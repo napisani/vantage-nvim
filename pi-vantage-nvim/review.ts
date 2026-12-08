@@ -356,6 +356,21 @@ export class Review {
     this.store.setAgent({ busy, sessionId: session.id, sessionName: session.name });
   }
 
+  /** Records a run that started from the snapshot `start`. */
+  turnStarted(start: string, prompt: string): void {
+    const n = (this.state.turns.at(-1)?.n ?? 0) + 1;
+    const label = prompt.trim().split("\n", 1)[0].slice(0, 200);
+    this.store.dispatch({ type: "turn.started", turn: { n, prompt: label, start, startedAt: this.#port.now() } });
+  }
+
+  /** Closes the running turn with the snapshot `end`; nothing when none is running. */
+  turnEnded(end: string): void {
+    const last = this.state.turns.at(-1);
+    if (last && !last.end) {
+      this.store.dispatch({ type: "turn.ended", n: last.n, end, at: this.#port.now() });
+    }
+  }
+
   /** Marks a Vantage message the agent has now seen; its threads become working. */
   delivered(details: VantageDetails | undefined): void {
     const pending = details?.annotateId ? this.#annotations.get(details.annotateId) : undefined;

@@ -37,6 +37,9 @@ flowchart LR
   "walk me through your changes" puts the tour in Neovim too.
 - An optional **review base** (a git ref such as `main`) makes every message name
   the diff, and lets you list and open the changed files.
+- Each agent run is a **turn**. The extension snapshots the working tree as a
+  hidden commit before and after it, so `:VantageTurnDiff` can show what the
+  last turn, the last few, or all of them changed.
 - Threads live in the Pi session's log: they survive Neovim restarts, `/reload`
   and resume, and a new Pi session (`/new`) starts empty. When Pi switches
   sessions, Neovim follows it to the new one.
@@ -93,6 +96,7 @@ the agent resolves them.
 | --- | --- | --- | --- |
 | `:VantageAsk [text]` | Yes | At once | Question thread on the range or cursor line. |
 | `:VantageExplain` | Yes | At once | Preset question: explain the lines. |
+| `:VantageSearch [query]` | Yes | At once | Preset question: search the workspace by meaning; the answer's locations open in quickfix. |
 | `:VantageRequest [text]` | Yes | On `:VantageSendRound` | Queues a pending change request. |
 | `:VantageRequestNow [text]` | Yes | At once | A change request sent as its own round. |
 | `:VantageSendRound` | No | At once | Sends every pending change request in one message. |
@@ -102,7 +106,7 @@ the agent resolves them.
 | `:VantageResolve [id]` | No | No | Toggles resolved; resolved threads hide their signs. |
 | `:VantageClearResolved` | No | No | Deletes resolved threads. |
 | `:VantageThreadPeek` | No | No | Read-only float for the thread on the cursor line. |
-| `:VantageThreadOpen [id]` | No | No | Shows a thread in the bottom split (`vantage://thread/<id>`). |
+| `:VantageThreadOpen [id]` | No | No | Shows a thread in the bottom split (`vantage://thread/<id>`), a third of the editor tall by default; the split follows the newest line whenever the thread changes. |
 | `:VantageThreadNext` / `:VantageThreadPrev` | No | No | Moves between threads in the buffer. |
 | `:VantageThreadQuickfix [id]` | No | No | Loads the locations in the agent's answer into quickfix. |
 | `:VantageThreads` | No | No | Picks a thread with `vim.ui.select`. |
@@ -113,6 +117,7 @@ the agent resolves them.
 | `:VantageReviewBase [ref [target]]` | No | No | Sets the review base; default ref is the default branch, default target the working tree. |
 | `:VantageReviewBaseClear` | No | No | Clears the review base. |
 | `:VantageReviewFiles` | No | No | Picks a file changed against the base and opens it in Diffview. |
+| `:VantageTurnDiff [count\|all]` | No | No | Shows what the agent's recent turns changed through `turns.open`. Without an argument, picks from all turns, then the last 1 to n-1. |
 | `:VantageAnnotate [scope] [max]` | Yes | At once | Asks for annotation blocks; scope is `line`, `visible` or `buffer`. |
 | `:VantageAnnotationClear` | No | No | Clears annotation blocks and walkthrough notes. |
 | `:VantageConnect` | No | No | Finds the agent again, asking which when several run. |
@@ -131,6 +136,7 @@ the agent resolves them.
 | `setup(config)` | Registers commands and views. Warns about removed config keys. |
 | `ask(opts)` | `:VantageAsk`. `opts.args` is the text; `opts.workspace = true` drops the anchor. |
 | `explain(opts)` | `:VantageExplain`. |
+| `search(opts)` | `:VantageSearch`. |
 | `request(opts)` / `request_now(opts)` | `:VantageRequest` / `:VantageRequestNow`; `opts.workspace` as for `ask`. |
 | `send_round()` / `recall_round()` | `:VantageSendRound` / `:VantageRecallRound`. |
 | `reply(opts)` | `:VantageReply`; `opts.thread_id`, `opts.text`. |
@@ -147,6 +153,8 @@ the agent resolves them.
 | `tour_next()` / `tour_prev()` / `tour_clear()` | Tour navigation. |
 | `set_review_base(opts)` / `clear_review_base()` | `opts = { ref?, target? }`. |
 | `review_files()` | `:VantageReviewFiles`. |
+| `turn_diff(opts)` | `:VantageTurnDiff`; `opts.count` is a number or `"all"`, otherwise the picker opens. |
+| `turns()` | The turn-diff choices for the connected session, for a picker of your own; pass one to `require("vantage.turn_diff").open`. |
 | `annotate(opts)` / `clear_annotations()` | `:VantageAnnotate` (`opts.fargs`) / `:VantageAnnotationClear`. |
 | `connect()` / `status()` / `health()` / `debug_log()` | `:VantageConnect` / `:VantageStatus` / `:VantageHealth` / `:VantageDebugLog`. |
 | `statusline()` | One line such as `vantage ● 2 pending · 1 sent · base main`; empty before the first connection. `●` the agent is working, `○` idle, `✕` disconnected. |
@@ -201,7 +209,7 @@ Configure them under `review.keymaps.thread` and `review.keymaps.sidebar`.
 require("vantage").setup({
   review = {
     sign_text = "▍",
-    thread_split_height = 15,
+    thread_split_height = 0.33,     -- rows, or a share of the editor height when <= 1
     sidebar_width = 40,
     annotate_timeout_ms = 300000,
     keymaps = { thread = {}, sidebar = {} },
@@ -209,6 +217,7 @@ require("vantage").setup({
   composition = { clear_on_send = true, close_on_send = true, separator = "---" },
   history = { enabled = true, limit = 50 },
   monitor = { interval_ms = 1000 },
+  turns = { open = nil },           -- nil: git diff in a new tab
   ui = {
     keybind_hints = true,
     prompt = { keymaps = { submit = "<CR>", cancel = "<Esc>", close = "q" } },
@@ -317,6 +326,45 @@ is compacted on load once it grows well past `history.limit`.
 Prompt text sits unencrypted at rest there, which is why the clear commands
 exist. A corrupt line is skipped rather than fatal, and a failed write never
 breaks a submit — history is a convenience, and is built to fail quietly.
+
+## Turn Diffs
+
+`:VantageTurnDiff` shows what the agent changed in its recent turns. A turn is
+one agent run: from the prompt that starts it to the agent going idle, whether
+you or Vantage sent the prompt.
+
+At the start and end of every turn, pi-vantage-nvim commits the working tree,
+untracked files included and ignored files left out, through a scratch index.
+Your index, HEAD and stash are never touched. Snapshots are pinned under
+`refs/vantage/snapshots/` and those refs are deleted after 30 days. The newest
+50 turns of each Pi session are kept in its log, so they survive `/reload` and
+resume.
+
+The picker lists **All turns** first, then **Last 1 turn** up to the last n-1.
+A choice compares the snapshot from before its earliest turn with the one from
+after its latest. While that turn is still running there is no "after"
+snapshot yet, so it compares against the working tree, and files the turn
+created without staging them do not show.
+
+Showing the comparison is `turns.open`. It receives one table, and Vantage
+never names a diff plugin:
+
+```lua
+turns = {
+  open = function(comparison)
+    -- comparison.root    workspace root
+    -- comparison.base    snapshot commit before the earliest turn
+    -- comparison.target  snapshot commit after the latest turn, or nil (working tree)
+    -- comparison.count   turns covered; comparison.all when every recorded turn
+    -- comparison.label   the picker's text
+    -- comparison.turns   { n, prompt, start, startedAt, end?, endedAt? }, oldest first
+    local range = comparison.base .. (comparison.target and (".." .. comparison.target) or "")
+    vim.cmd("DiffviewOpen -C=" .. vim.fn.fnameescape(comparison.root) .. " " .. range)
+  end,
+}
+```
+
+Without `turns.open`, the built-in opener shows `git diff` in a new tab.
 
 ## Monitor Mode
 

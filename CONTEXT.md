@@ -17,7 +17,7 @@ The owner-only Unix socket between Neovim's Lua and pi-vantage-nvim, carrying on
 _Avoid_: Bridge, IPC snapshot, stdio backend
 
 **Review State**:
-Everything the review knows: Threads, Tours, the Review Base, and whether the agent is busy. pi-vantage-nvim is its only writer; Neovim holds a read-only copy replaced on every change.
+Everything the review knows: Threads, Tours, the Review Base, recent Turns, and whether the agent is busy. pi-vantage-nvim is its only writer; Neovim holds a read-only copy replaced on every change.
 _Avoid_: Session output, transcript
 
 **Thread**:
@@ -29,8 +29,8 @@ The file, line range, side (current code or the base side of a diff) and the quo
 _Avoid_: Location, position
 
 **Question**:
-A Thread the agent answers in words, optionally with code locations that can go to quickfix. Explain is a preset Question.
-_Avoid_: Search, query
+A Thread the agent answers in words, optionally with code locations that can go to quickfix. Explain and Search are preset Questions; Search loads the answer's locations into quickfix on arrival.
+_Avoid_: Query
 
 **Change Request**:
 A Thread asking the agent to edit code. It waits as pending until its Round is sent, and ends done, declined or needs-input.
@@ -43,6 +43,10 @@ _Avoid_: Batch, queue
 **Tour**:
 An ordered list of stops with notes that the agent publishes: a Walkthrough (shown in quickfix) or a Diff Tour (shown in Diffview, with stops on either side of a comparison). The agent may publish one unasked.
 _Avoid_: Walkthrough file, diff-tour artifact
+
+**Turn**:
+One agent run, from the message that starts it to the agent going idle. pi-vantage-nvim snapshots the working tree as a commit before and after each one, so a turn diff compares two snapshots.
+_Avoid_: Checkpoint, round (a Round is change requests sent together)
 
 **Review Base**:
 An optional git ref, its merge base, and a target (the working tree or a commit). When set, every agent message names the diff, and changed files can be listed.

@@ -10,7 +10,7 @@ local M = {}
 local NAME = "vantage://review"
 local win = nil
 local rows = {}
-
+local namespace = vim.api.nvim_create_namespace("vantage_review_sidebar")
 
 local function config()
 	return state.config.review or {}
@@ -21,34 +21,83 @@ local function keymaps()
 	return vim.tbl_extend("force", defaults, (config().keymaps or {}).sidebar or {})
 end
 
-local function header(current)
+local MUTED = "Comment"
+local SEPARATOR = { " · ", "NonText" }
+
+---Lines built from `{ text, highlight? }` chunks, remembering where each
+---highlight falls so refresh can paint it.
+local function canvas()
+	local lines, marks = {}, {}
+	local function add(chunks)
+		local text = ""
+		for _, chunk in ipairs(chunks or {}) do
+			if chunk[2] then
+				table.insert(marks, { row = #lines, col = #text, end_col = #text + #chunk[1], hl = chunk[2] })
+			end
+			text = text .. chunk[1]
+		end
+		table.insert(lines, text)
+	end
+	return lines, marks, add
+end
+
+local function header(add, current)
 	local connection = review.connection()
-	local lines = {}
 	if not current then
-		table.insert(lines, "Vantage · " .. connection.status)
-		return lines
+		add({ { "Vantage", "Title" }, SEPARATOR, { connection.status, MUTED } })
+		return
 	end
 	local agent = current.agent
-	table.insert(lines, string.format("Vantage · %s · %s", agent.sessionName or agent.sessionId, agent.busy and "● working" or "○ idle"))
+	add({
+		{ "Vantage", "Title" },
+		SEPARATOR,
+		{ agent.sessionName or agent.sessionId, "Special" },
+		SEPARATOR,
+		agent.busy and { "● working", "DiagnosticWarn" } or { "○ idle", MUTED },
+	})
 	if current.base then
 		local target = current.base.target.kind == "worktree" and "worktree" or current.base.target.commit:sub(1, 12)
-		table.insert(lines, string.format("base %s (%s) → %s", current.base.ref, current.base.mergeBase:sub(1, 12), target))
+		add({
+			{ "base ", MUTED },
+			{ current.base.ref, "Identifier" },
+			{ string.format(" (%s) → ", current.base.mergeBase:sub(1, 12)), MUTED },
+			{ target, "Identifier" },
+		})
 	end
 	local maps = keymaps()
-	table.insert(lines, string.format("%s open · %s reply · %s resolve · %s send round · %s close", maps.open, maps.reply, maps.resolve, maps.send, maps.close))
-	return lines
+	local hints = {}
+	for index, hint in ipairs({ { maps.open, "open" }, { maps.reply, "reply" }, { maps.resolve, "resolve" }, { maps.send, "send round" }, { maps.close, "close" } }) do
+		if index > 1 then
+			table.insert(hints, SEPARATOR)
+		end
+		table.insert(hints, { hint[1], "Special" })
+		table.insert(hints, { " " .. hint[2], MUTED })
+	end
+	add(hints)
 end
 
-local function row(entry)
+local function row(add, entry, highlight)
 	local where = entry.path and string.format("%s:%d", entry.path, entry.line) or "workspace"
-	return string.format("  %s %s  %s", entry.id, where, entry.title)
+	add({
+		{ "  " },
+		{ entry.id, highlight },
+		{ " " },
+		{ where, entry.resolved and MUTED or "Directory" },
+		{ "  " },
+		{ entry.title, entry.resolved and MUTED or nil },
+	})
 end
 
----The sidebar's lines and the thread id on each row.
----@return string[] lines, table<integer, string> ids
+local function section(add, title, highlight, members)
+	add()
+	add({ { "▍" .. title, highlight }, { string.format(" (%d)", #members), MUTED } })
+end
+
+---The sidebar's lines, the thread id on each row, and the highlights to paint.
+---@return string[] lines, table<integer, string> ids, table[] marks
 function M.lines()
-	local current = review.state()
-	local lines = header(current)
+	local lines, marks, add = canvas()
+	header(add, review.state())
 	local ids = {}
 	local entries = review.threads()
 	local resolved = {}
@@ -60,10 +109,9 @@ function M.lines()
 			end
 		end
 		if #members > 0 then
-			table.insert(lines, "")
-			table.insert(lines, string.format("%s (%d)", group.title, #members))
+			section(add, group.title, group.highlight, members)
 			for _, entry in ipairs(members) do
-				table.insert(lines, row(entry))
+				row(add, entry, group.highlight)
 				ids[#lines] = entry.id
 			end
 		end
@@ -74,14 +122,13 @@ function M.lines()
 		end
 	end
 	if #resolved > 0 then
-		table.insert(lines, "")
-		table.insert(lines, string.format("Resolved (%d)", #resolved))
+		section(add, "Resolved", MUTED, resolved)
 		for _, entry in ipairs(resolved) do
-			table.insert(lines, row(entry))
+			row(add, entry, MUTED)
 			ids[#lines] = entry.id
 		end
 	end
-	return lines, ids
+	return lines, ids, marks
 end
 
 local function buffer()
@@ -137,11 +184,15 @@ function M.refresh()
 	if buf == -1 then
 		return
 	end
-	local lines, ids = M.lines()
+	local lines, ids, marks = M.lines()
 	rows = ids
 	vim.bo[buf].modifiable = true
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 	vim.bo[buf].modifiable = false
+	vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1)
+	for _, mark in ipairs(marks) do
+		vim.api.nvim_buf_set_extmark(buf, namespace, mark.row, mark.col, { end_col = mark.end_col, hl_group = mark.hl })
+	end
 end
 
 ---The thread id on the cursor row of the sidebar.

@@ -8,7 +8,7 @@ local M = setmetatable({}, { __index = core })
 ---What each thread status means to a view (group, highlight, order).
 M.statuses = require("vantage.review.statuses")
 
----@param spec { anchor?: table, text: string, lens?: string, preset?: "explain" }
+---@param spec { anchor?: table, text: string, lens?: string, preset?: "explain"|"search" }
 function M.ask(spec, cb)
 	core.send({ type = "ask", anchor = spec.anchor, text = spec.text, lens = spec.lens, preset = spec.preset }, cb)
 end

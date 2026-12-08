@@ -208,25 +208,71 @@ function M.thread_prev()
 end
 
 ---Loads the locations from a thread's latest agent answer into quickfix.
+---@return boolean loaded whether the answer had any locations
+local function load_refs(thread_id, title)
+	local thread = review.thread(thread_id)
+	local root = review.connection().root
+	local items = {}
+	for index = #(thread and thread.messages or {}), 1, -1 do
+		local message = thread.messages[index]
+		if message.role == "agent" and message.refs then
+			for _, ref in ipairs(message.refs) do
+				table.insert(items, { filename = paths.resolve(root, ref.path), lnum = ref.startLine, end_lnum = ref.endLine, col = 1, text = ref.note or "" })
+			end
+			break
+		end
+	end
+	if #items == 0 then
+		return false
+	end
+	vim.fn.setqflist({}, "r", { title = title or ("Vantage " .. thread_id), items = items })
+	vim.cmd("copen")
+	return true
+end
+
 function M.thread_refs_to_quickfix(id)
 	with_thread({ thread_id = id }, function(thread_id)
-		local thread = review.thread(thread_id)
-		local root = review.connection().root
-		local items = {}
-		for index = #(thread and thread.messages or {}), 1, -1 do
-			local message = thread.messages[index]
-			if message.role == "agent" and message.refs then
-				for _, ref in ipairs(message.refs) do
-					table.insert(items, { filename = paths.resolve(root, ref.path), lnum = ref.startLine, end_lnum = ref.endLine, col = 1, text = ref.note or "" })
-				end
-				break
+		if not load_refs(thread_id) then
+			vim.notify("Vantage: " .. thread_id .. " has no code locations", vim.log.levels.INFO)
+		end
+	end)
+end
+
+---Asks the agent to search the workspace by meaning; its answer's locations
+---open in quickfix once it arrives.
+function M.search(opts)
+	opts = opts or {}
+	local params = context.scoped(opts)
+	local anchor = not opts.workspace and anchors.from_context(params) or nil
+	compose("search", opts, params, function(text)
+		review.ask({ anchor = anchor, text = text, lens = lens_text(), preset = "search" }, function(err, ack)
+			if err then
+				return report(err)
 			end
-		end
-		if #items == 0 then
-			return vim.notify("Vantage: " .. thread_id .. " has no code locations", vim.log.levels.INFO)
-		end
-		vim.fn.setqflist({}, "r", { title = "Vantage " .. thread_id, items = items })
-		vim.cmd("copen")
+			local id = ack and ack.threadId
+			vim.notify("Vantage: " .. (id and (id .. " ") or "") .. "search requested", vim.log.levels.INFO)
+			if not id then
+				return
+			end
+			local group = vim.api.nvim_create_augroup("VantageSearch" .. id, { clear = true })
+			vim.api.nvim_create_autocmd("User", {
+				group = group,
+				pattern = "VantageReviewChanged",
+				callback = function()
+					local thread = review.thread(id)
+					if not thread or thread.status == "cancelled" then
+						return vim.api.nvim_del_augroup_by_id(group)
+					end
+					if thread.status ~= "answered" then
+						return
+					end
+					vim.api.nvim_del_augroup_by_id(group)
+					if not load_refs(id, "Vantage Search") then
+						vim.notify("Vantage: " .. id .. " found no code locations; see the thread", vim.log.levels.INFO)
+					end
+				end,
+			})
+		end)
 	end)
 end
 
@@ -347,6 +393,15 @@ function M.review_files()
 			vim.cmd("edit " .. vim.fn.fnameescape(paths.resolve(root, file)))
 		end
 	end)
+end
+
+function M.turn_diff(opts)
+	opts = opts or {}
+	local count = opts.count
+	if opts.fargs and opts.fargs[1] then
+		count = opts.fargs[1]
+	end
+	require("vantage.turn_diff").pick(count)
 end
 
 function M.annotate(opts)
@@ -567,6 +622,7 @@ function M.register()
 		M.sidebar()
 	end)
 
+	command(N.search, M.search, { range = true, nargs = "*" })
 	command(N.walkthrough, M.walkthrough, { range = true, nargs = "*" })
 	command(N.diff_tour, M.diff_tour, { nargs = "*" })
 	command(N.tour_next, M.tour_next)
@@ -576,6 +632,12 @@ function M.register()
 	command(N.review_base, M.set_review_base, { nargs = "*" })
 	command(N.review_base_clear, M.clear_review_base)
 	command(N.review_files, M.review_files)
+	command(N.turn_diff, M.turn_diff, {
+		nargs = "?",
+		complete = function()
+			return { "all" }
+		end,
+	})
 
 	command(N.annotate, M.annotate, { range = true, nargs = "*" })
 	command(N.annotation_clear, M.clear_annotations)
