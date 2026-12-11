@@ -14,6 +14,9 @@ local RECONNECT_MAX_DELAY_MS = 5000
 local conn = nil
 local root = nil
 local remembered = nil
+local pinned = nil
+local explicit_only = false
+local explicit_connection_error = "this review has no verified Pi conversation; use :VantageConnect to choose one"
 -- The socket of the last connection, so a Pi that switched sessions on it is recognised.
 local last_socket = nil
 local current = nil
@@ -78,6 +81,22 @@ end
 
 local open
 
+local function exact_candidate(candidates, id)
+	local found
+	for _, candidate in ipairs(candidates) do
+		if candidate.session_id == id then
+			if found then
+				return nil, "more than one live Pi claims the selected conversation"
+			end
+			found = candidate
+		end
+	end
+	if not found then
+		return nil, "the selected Pi conversation is not available in " .. root
+	end
+	return found
+end
+
 local function reconnect(started, delay, generation)
 	vim.defer_fn(function()
 		if generation ~= reconnect_generation or conn then
@@ -92,23 +111,30 @@ local function reconnect(started, delay, generation)
 					reconnect(started, delay, generation)
 				end
 			end
-			for _, candidate in ipairs(candidates or {}) do
-				if candidate.session_id == remembered then
-					return open(candidate, retry)
-				end
+			local expected = pinned and pinned.session_id or remembered
+			local candidate = expected and exact_candidate(candidates or {}, expected)
+			if candidate then
+				return open(candidate, retry)
 			end
-			for _, candidate in ipairs(candidates or {}) do
-				if candidate.socket == last_socket then
-					-- Same Pi, new session (/new, /resume): its threads are not ours.
-					drop_state()
-					vim.notify("Vantage: the Pi agent moved to another session; showing its threads", vim.log.levels.INFO)
-					return open(candidate, retry)
+			if not pinned then
+				for _, alternative in ipairs(candidates or {}) do
+					if alternative.socket == last_socket then
+						-- A normal connection can follow Pi's /new; a pinned review cannot.
+						drop_state()
+						vim.notify(
+							"Vantage: the Pi agent moved to another session; showing its threads",
+							vim.log.levels.INFO
+						)
+						return open(alternative, retry)
+					end
 				end
 			end
 			if vim.uv.now() - started + delay > RECONNECT_TOTAL_MS then
 				set_status("disconnected")
 				drop_state()
-				vim.notify("Vantage: lost the Pi agent for " .. root .. "; the next command looks for one again", vim.log.levels.WARN)
+				local next_step = pinned and "; use :VantageConnect to choose another"
+					or "; the next command looks for one again"
+				vim.notify("Vantage: lost the Pi agent for " .. root .. next_step, vim.log.levels.WARN)
 				return
 			end
 			reconnect(started, math.min(delay * 2, RECONNECT_MAX_DELAY_MS), generation)
@@ -130,7 +156,26 @@ end
 ---@param candidate VantageCandidate
 ---@param cb fun(err: string?)
 open = function(candidate, cb)
-	client.connect(root, candidate, { on_message = on_message, on_close = on_close }, function(err, connection, reply)
+	local generation = reconnect_generation
+	local handlers = {
+		on_message = function(message)
+			if generation == reconnect_generation then
+				on_message(message)
+			end
+		end,
+		on_close = function(reason)
+			if generation == reconnect_generation then
+				on_close(reason)
+			end
+		end,
+	}
+	client.connect(root, candidate, handlers, function(err, connection, reply)
+		if generation ~= reconnect_generation then
+			if connection then
+				connection:close("replaced")
+			end
+			return
+		end
 		if err then
 			if reply and reply.code == "session-changed" then
 				drop_state()
@@ -151,6 +196,10 @@ local function describe(candidate)
 end
 
 local function choose(candidates, cb)
+	if pinned then
+		local candidate, err = exact_candidate(candidates, pinned.session_id)
+		return cb(err, candidate)
+	end
 	if #candidates == 0 then
 		return cb("no Pi agent with pi-vantage-nvim is running in " .. root .. "; start pi there")
 	end
@@ -196,10 +245,13 @@ local function disconnect(forget)
 	end
 end
 
----Connects when needed, then calls `cb(err, conn)`.
----@param cb fun(err: string?, conn: VantageConnection?)
-function M.ensure(cb)
-	local wanted = M.workspace_root()
+local function ensure_root(wanted, cb)
+	if explicit_only then
+		return cb(explicit_connection_error)
+	end
+	if pinned and wanted ~= pinned.root then
+		return cb("this review is bound to " .. pinned.root .. "; use VantageConnect to choose again")
+	end
 	if conn and root == wanted then
 		return cb(nil, conn)
 	end
@@ -210,12 +262,19 @@ function M.ensure(cb)
 	disconnect(root ~= wanted)
 	root = wanted
 	set_status("connecting")
+	local generation = reconnect_generation
 	client.discover(root, function(discover_err, candidates)
+		if generation ~= reconnect_generation then
+			return
+		end
 		if discover_err then
 			set_status("disconnected")
 			return flush(discover_err)
 		end
 		choose(candidates or {}, function(err, candidate)
+			if generation ~= reconnect_generation then
+				return
+			end
 			if err then
 				set_status("disconnected")
 				return flush(err)
@@ -230,15 +289,55 @@ function M.ensure(cb)
 	end)
 end
 
+---Connects when needed, then calls `cb(err, conn)`.
+---@param cb fun(err: string?, conn: VantageConnection?)
+function M.ensure(cb)
+	ensure_root(M.workspace_root(), cb)
+end
+
 ---Discovers again and lets the user pick, even when connected.
 ---@param cb fun(err: string?)?
 function M.connect(cb)
+	if #waiters > 0 then
+		return (cb or function() end)("a Vantage connection is already in progress")
+	end
+	pinned = nil
+	explicit_only = false
 	disconnect(true)
 	M.ensure(function(err)
 		if cb then
 			cb(err)
 		end
 	end)
+end
+
+---Connects to exactly one Pi conversation in the given checkout.
+---@param opts { root: string, session_id: string }
+---@param cb fun(err: string?)?
+function M.connect_session(opts, cb)
+	cb = cb or function() end
+	local wanted = opts.root and vim.uv.fs_realpath(opts.root)
+	if not wanted or not opts.session_id or opts.session_id == "" then
+		return cb("an existing workspace and a Pi session id are required")
+	end
+	if #waiters > 0 then
+		return cb("a Vantage connection is already in progress")
+	end
+	disconnect(true)
+	explicit_only = false
+	pinned = { root = wanted, session_id = opts.session_id }
+	ensure_root(wanted, function(err)
+		cb(err)
+	end)
+end
+
+---Refuses automatic discovery until a caller explicitly connects.
+function M.require_explicit_connection()
+	explicit_only = true
+	pinned = nil
+	disconnect(true)
+	set_status("disconnected")
+	flush(explicit_connection_error)
 end
 
 ---Sends an action, connecting first. `cb(err, ack)`.
@@ -426,6 +525,8 @@ function M.reset()
 	disconnect(true)
 	root = nil
 	last_socket = nil
+	pinned = nil
+	explicit_only = false
 	waiters = {}
 	set_status("disconnected")
 end

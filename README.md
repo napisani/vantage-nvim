@@ -157,6 +157,8 @@ the agent resolves them.
 | `turns()` | The turn-diff choices for the connected session, for a picker of your own; pass one to `require("vantage.turn_diff").open`. |
 | `annotate(opts)` / `clear_annotations()` | `:VantageAnnotate` (`opts.fargs`) / `:VantageAnnotationClear`. |
 | `connect()` / `status()` / `health()` / `debug_log()` | `:VantageConnect` / `:VantageStatus` / `:VantageHealth` / `:VantageDebugLog`. |
+| `connect_session({ root, session_id }, cb)` | Connect to the exact live Pi session in that checkout without a chooser. Calls `cb(err)`; a missing or ambiguous session refuses to connect. Reconnect keeps that session pinned until an explicit `:VantageConnect`. |
+| `require_explicit_connection()` | Disconnect and refuse implicit discovery. Use when a launcher has no verified Pi identity. An explicit `:VantageConnect` or `connect_session()` can connect again. |
 | `statusline()` | One line such as `vantage ● 2 pending · 1 sent · base main`; empty before the first connection. `●` the agent is working, `○` idle, `✕` disconnected. |
 | `compose()` / `compose_send()` / `compose_clear()` | Composition commands. |
 | `compose_append(text, opts)` | Stages text without showing the buffer; `opts.separation = "blank"`. |

@@ -75,6 +75,68 @@ test("ask sends the anchored question and the agent's answer reaches the thread,
 	end)
 end)
 
+test("exact connection selects one of two Pi conversations in the same checkout", function()
+	fresh()
+	local root = extension.workspace()
+	local first = extension.start(root, { VANTAGE_TEST_SESSION = "other" })
+	local second = extension.start(root, { VANTAGE_TEST_SESSION = "selected" })
+	local select = vim.ui.select
+	vim.ui.select = function()
+		error("exact connection must not prompt")
+	end
+	local ok, err = pcall(function()
+		local vantage = require("vantage")
+		local review = require("vantage.review")
+		local function connect(id)
+			local done, failure
+			vantage.connect_session({ root = root, session_id = id }, function(message)
+				done, failure = true, message
+			end)
+			wait(function()
+				return done
+			end, "exact connection callback")
+			return failure
+		end
+		local ambiguous = extension.start(root, { VANTAGE_TEST_SESSION = "selected" })
+		local failure = connect("selected")
+		ambiguous:stop()
+		assert(failure and failure:find("more than one", 1, true), failure)
+		assert(connect("missing"), "an absent session must not attach to another Pi")
+		eq(review.connection().status, "disconnected")
+		assert(not connect("selected"))
+		eq(state().agent.sessionId, "selected")
+		open_file(root, "src/upload.ts", 2)
+		vantage.set_review_base({ ref = "HEAD" })
+		wait(function()
+			return state().base and state().base.ref == "HEAD"
+		end, "HEAD review base")
+		vantage.ask({ args = "only the selected conversation" })
+		assert(second:message(1).content:find("only the selected conversation", 1, true))
+		wait(function()
+			return review.connection().waiting == 0
+		end, "selected Pi to acknowledge the question")
+		eq(#first:messages(), 0)
+		second:stop()
+		wait(function()
+			return review.connection().status == "reconnecting"
+		end, "pinned connection to notice the closed socket")
+		local refusal
+		review.ensure(function(message)
+			refusal = message
+		end)
+		wait(function()
+			return refusal ~= nil
+		end, "pinned connection to refuse another session")
+		eq(review.connection().status, "disconnected")
+		eq(#first:messages(), 0)
+	end)
+	vim.ui.select = select
+	first:stop()
+	second:stop()
+	require("vantage.review").reset()
+	assert(ok, err)
+end)
+
 test("without an agent for the workspace, commands say how to start one", function()
 	fresh()
 	local root = extension.workspace()
@@ -128,7 +190,7 @@ test("request now sends only that request; cancel withdraws a queued one", funct
 		eq(message.details.ids, { "R2" })
 		require("vantage").cancel({ thread_id = "R2" })
 		wait(function()
-			return thread("R2").status == "cancelled"
+			return thread("R2") and thread("R2").status == "cancelled"
 		end, "cancelled")
 		eq(thread("R1").status, "pending")
 		eq(#host:messages(), 1)

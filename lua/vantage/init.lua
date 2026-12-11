@@ -249,6 +249,18 @@ function M.connect()
 	commands.connect()
 end
 
+---Connects to an exact live Pi conversation without asking the user to pick.
+---@param opts { root: string, session_id: string }
+---@param cb fun(err: string?)?
+function M.connect_session(opts, cb)
+	require("vantage.review").connect_session(opts, cb)
+end
+
+---Requires an explicit connection before review actions can reach a Pi.
+function M.require_explicit_connection()
+	require("vantage.review").require_explicit_connection()
+end
+
 ---`:VantageStatus`.
 function M.status()
 	commands.show_status()
