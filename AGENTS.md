@@ -19,8 +19,8 @@ the wire lives in one file per side; change both sides in the same commit:
 
 | What | TypeScript | Lua |
 | --- | --- | --- |
-| Version, framing, envelopes, server messages | `pi-vantage-nvim/protocol.ts` (`PROTOCOL_VERSION`, `ClientEnvelopeSchema`, `ServerMessage`) | `lua/vantage/review/protocol.lua` (`M.VERSION`, `encode`, `decode`) |
-| Action payloads Neovim sends | `pi-vantage-nvim/actions.ts` (TypeBox schemas) | `lua/vantage/review/init.lua` (one builder per action); `core.cancel_annotate` |
+| Version, framing, envelopes, server messages | `pi-vantage-nvim/protocol.ts` (`PROTOCOL_VERSION`, `ClientEnvelope`, `ServerMessage`) | `lua/vantage/review/protocol.lua` (`M.VERSION`, `encode`, `decode`) |
+| Action payloads Neovim sends | `pi-vantage-nvim/actions.ts` (Effect Schema) | `lua/vantage/review/init.lua` (one builder per action); `core.cancel_annotate` |
 | Handshake and request ids | `pi-vantage-nvim/server.ts` | `lua/vantage/review/client.lua` |
 | Socket directory and names | `pi-vantage-nvim/server.ts` (`socketDirectory`, `socketPath`) | `lua/vantage/review/protocol.lua`, owner check in `client.lua` |
 
@@ -39,6 +39,14 @@ old client could misread a new message.
 - The extension's agent-facing text lives in `messages.ts` and the tool
   descriptions in `tools.ts`; there is no skill. Keep each message ending with
   what to do and which tool answers it.
+
+## Effect conventions
+
+Read `node_modules/effect/AGENTS.md` before editing the extension. Pi owns the
+callback API; `index.ts` owns the session runtime and disposes it on shutdown.
+Define wire, session-log and reply-tool contracts with Effect Schema. Pi's
+TypeBox parameter metadata is a projection of the reply-tool schema, not an
+independent contract. Keep `state.ts` and `messages.ts` free of host I/O.
 
 ## Documentation Guardrail
 

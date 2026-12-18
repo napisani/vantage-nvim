@@ -1,19 +1,13 @@
-// Working-tree snapshots for turn diffs: a commit of every tracked and
-// untracked, non-ignored file, built in a scratch index so the user's index,
-// HEAD and stash are never touched.
-import { execFile } from "node:child_process";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
-
-const run = promisify(execFile);
+import { Clock, Context, Effect, Layer, Ref, Schema, Semaphore } from "effect";
+import { runGit } from "./git.ts";
 
 export const SNAPSHOT_REFS = "refs/vantage/snapshots";
-/** Snapshot refs older than this are deleted so their objects can be collected. */
 export const SNAPSHOT_TTL_DAYS = 30;
 
-// A fixed identity, so snapshots work in repositories with no user configured.
+// Repositories may not have a user configured.
 const IDENTITY = {
   GIT_AUTHOR_NAME: "vantage",
   GIT_AUTHOR_EMAIL: "vantage@localhost",
@@ -21,62 +15,68 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "vantage@localhost",
 };
 
-async function git(root: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const { stdout } = await run("git", ["-C", root, ...args], { env: env ?? process.env, maxBuffer: 64 * 1024 * 1024 });
-  return stdout.trim();
-}
+class ScratchIndexError extends Schema.TaggedError<ScratchIndexError>()("ScratchIndexError", { operation: Schema.String }) {}
 
-export class Snapshots {
-  readonly #root: string;
-  /** The last snapshot, reused when the tree has not changed. */
-  #last: { tree: string; commit: string } | undefined;
+const makeSnapshots = Effect.fnUntraced(function*(root: string) {
+  const last = yield* Ref.make<{ tree: string; commit: string } | undefined>(undefined);
+  const serial = yield* Semaphore.make(1);
+  const git = (args: readonly string[], env?: NodeJS.ProcessEnv) => runGit(root, args, { env, maxBuffer: 64 * 1024 * 1024 });
 
-  constructor(root: string) {
-    this.#root = root;
-  }
+  const take = Effect.fn("Snapshots.take")(function*(message: string) {
+    const dir = yield* Effect.acquireRelease(
+      Effect.tryPromise({ try: () => mkdtemp(join(tmpdir(), "vantage-snapshot-")), catch: () => new ScratchIndexError({ operation: "create" }) }),
+      (scratch) => Effect.tryPromise({ try: () => rm(scratch, { recursive: true, force: true }), catch: () => new ScratchIndexError({ operation: "remove" }) }).pipe(
+        Effect.catchTag("ScratchIndexError", (error) => Effect.logWarning("Could not remove Vantage scratch directory", error.operation)),
+      ),
+    );
 
-  /** Commits the working tree as it is now and pins it under SNAPSHOT_REFS. */
-  async take(message: string): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), "vantage-snapshot-"));
-    try {
-      const index = join(dir, "index");
-      // Starting from the real index keeps its stat cache, so unchanged files are not rehashed.
-      const real = await git(this.#root, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-      await copyFile(real, index).catch(() => undefined);
-      const env = { ...process.env, ...IDENTITY, GIT_INDEX_FILE: index };
-      await git(this.#root, ["add", "--all"], env).catch(async () => {
-        // A copied split or sparse index can be unreadable on its own; an empty one always works.
-        await rm(index, { force: true });
-        await git(this.#root, ["add", "--all"], env);
-      });
-      const tree = await git(this.#root, ["write-tree"], env);
-      if (this.#last?.tree === tree) {
-        return this.#last.commit;
-      }
-      const head = await git(this.#root, ["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => "");
-      const commit = await git(this.#root, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message], env);
-      await git(this.#root, ["update-ref", `${SNAPSHOT_REFS}/${commit}`, commit]);
-      this.#last = { tree, commit };
-      return commit;
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+    const index = join(dir, "index");
+    const real = yield* git(["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    // Reusing the stat cache avoids rehashing unchanged files.
+    yield* Effect.tryPromise({ try: () => copyFile(real, index), catch: () => new ScratchIndexError({ operation: "copy" }) }).pipe(
+      Effect.uninterruptible,
+      Effect.catchTag("ScratchIndexError", () => Effect.void),
+    );
+
+    const env = { ...process.env, ...IDENTITY, GIT_INDEX_FILE: index };
+    yield* git(["add", "--all"], env).pipe(Effect.catchTag("GitError", () => Effect.gen(function* () {
+      // The stat cache of a split or sparse index can depend on sibling files.
+      yield* Effect.tryPromise({ try: () => rm(index, { force: true }), catch: () => new ScratchIndexError({ operation: "reset" }) }).pipe(Effect.uninterruptible);
+      yield* git(["add", "--all"], env);
+    })));
+
+    const tree = yield* git(["write-tree"], env);
+    const previous = yield* Ref.get(last);
+
+    if (previous?.tree === tree) {
+      return previous.commit;
     }
-  }
 
-  /** Deletes snapshot refs older than SNAPSHOT_TTL_DAYS, from any session. */
-  async prune(now = Date.now()): Promise<void> {
-    const listing = await git(this.#root, ["for-each-ref", "--format=%(refname) %(committerdate:unix)", SNAPSHOT_REFS]);
+    const head = yield* git(["rev-parse", "--verify", "--quiet", "HEAD"]).pipe(
+      Effect.catchTag("GitError", (error) => error.exitCode === 1 ? Effect.succeed("") : Effect.fail(error)),
+    );
+
+    const commit = yield* git(["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message], env);
+    yield* git(["update-ref", `${SNAPSHOT_REFS}/${commit}`, commit]);
+    yield* Ref.set(last, { tree, commit });
+
+    return commit;
+  }, Effect.scoped, Semaphore.withPermit(serial));
+
+  const prune = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const listing = yield* git(["for-each-ref", "--format=%(refname) %(committerdate:unix)", SNAPSHOT_REFS]);
     const cutoff = now / 1000 - SNAPSHOT_TTL_DAYS * 24 * 60 * 60;
-    const stale = listing
-      .split("\n")
-      .map((line) => line.split(" "))
-      .filter(([ref, date]) => ref && Number(date) < cutoff)
-      .map(([ref]) => `delete ${ref}\n`);
+    const stale = listing.split("\n").map((line) => line.split(" ")).filter(([ref, date]) => ref && Number(date) < cutoff);
+
     if (stale.length) {
-      await new Promise<void>((resolve, reject) => {
-        const child = execFile("git", ["-C", this.#root, "update-ref", "--stdin"], (error) => (error ? reject(error) : resolve()));
-        child.stdin?.end(stale.join(""));
-      });
+      yield* runGit(root, ["update-ref", "--stdin"], { input: stale.map(([ref]) => `delete ${ref}\n`).join("") });
     }
-  }
-}
+  }).pipe(Semaphore.withPermit(serial));
+
+  return { take, prune };
+});
+
+export class Snapshots extends Context.Service<Snapshots, Effect.Success<ReturnType<typeof makeSnapshots>>>()("vantage-nvim/Snapshots") {}
+
+export const snapshotsLayer = (root: string) => Layer.effect(Snapshots, makeSnapshots(root));

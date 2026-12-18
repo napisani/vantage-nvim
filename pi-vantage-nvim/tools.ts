@@ -1,104 +1,102 @@
-// The reply tools the agent calls to answer Vantage. Descriptions carry the
-// rules, so the agent needs no skill.
-import { Type, type Static, type TSchema } from "typebox";
-import { Value } from "typebox/value";
-import type { Json } from "./actions.ts";
-import type { Review } from "./review.ts";
-import { ReviewError } from "./state.ts";
+import { Effect, Schema } from "effect";
+import { Type, type TUnsafe } from "typebox";
+import { CodeRef, PositiveLine, rejection, Side, UpdateAnchor, UpdateStatus, type ReviewError } from "./contracts.ts";
+import type { ReviewOperations } from "./review.ts";
 
-const Line = Type.Integer({ minimum: 1 });
-const Side = Type.Union([Type.Literal("current"), Type.Literal("base")], { description: "current: added or unchanged lines. base: removed lines in a diff." });
-const Path = Type.String({ minLength: 1, description: "Workspace-relative path." });
+const described = (description: string) => Schema.String.annotate({ description });
+const nonempty = Schema.String.check(Schema.isMinLength(1));
+const Path = nonempty.annotate({ description: "Workspace-relative path." });
+const DescribedSide = Side.annotate({ description: "current: added or unchanged lines. base: removed lines in a diff." });
 
-const CodeRef = Type.Object({
+const Reference = Schema.Struct({
+  ...CodeRef.fields,
   path: Path,
-  startLine: Line,
-  endLine: Line,
-  side: Type.Optional(Side),
-  note: Type.Optional(Type.String({ description: "Why this location matters, one line." })),
+  side: Schema.optionalKey(DescribedSide),
+  note: Schema.optionalKey(described("Why this location matters, one line.")),
 });
 
-const Stop = Type.Object({
-  ref: CodeRef,
-  title: Type.String({ minLength: 1, description: "A few words." }),
-  note: Type.String({ minLength: 1, description: "What to notice here and why it matters. One short paragraph." }),
+const Stop = Schema.Struct({
+  ref: Reference,
+  title: nonempty.annotate({ description: "A few words." }),
+  note: nonempty.annotate({ description: "What to notice here and why it matters. One short paragraph." }),
 });
 
-const Answer = Type.Object({
-  threadId: Type.String({ description: "The thread named in the Vantage message, e.g. Q3, or a W/T id when a tour cannot be built." }),
-  text: Type.String({ minLength: 1, description: "Markdown answer." }),
-  refs: Type.Optional(Type.Array(CodeRef, { description: "Code locations the user should visit; Neovim can load them into quickfix." })),
+const Answer = Schema.Struct({
+  threadId: described("The thread named in the Vantage message, e.g. Q3, or a W/T id when a tour cannot be built."),
+  text: nonempty.annotate({ description: "Markdown answer." }),
+  refs: Schema.optionalKey(Schema.Array(Reference).annotate({ description: "Code locations the user should visit; Neovim can load them into quickfix." })),
 });
 
-const Update = Type.Object({
-  updates: Type.Array(
-    Type.Object({
-      requestId: Type.String({ description: "e.g. R3" }),
-      status: Type.Union([Type.Literal("done"), Type.Literal("declined"), Type.Literal("needs-input")]),
-      reply: Type.String({ minLength: 1, description: "One plain line: what changed, why not, or your question." }),
-      anchor: Type.Optional(
-        Type.Object(
-          { path: Path, startLine: Line, endLine: Line, side: Side, text: Type.Optional(Type.String({ description: "The lines now, if you have them." })) },
-          { description: "Where the change now lives, when it moved." },
-        ),
-      ),
-    }),
-    { minItems: 1 },
-  ),
+const Update = Schema.Struct({
+  updates: Schema.Array(Schema.Struct({
+    requestId: described("e.g. R3"),
+    status: UpdateStatus,
+    reply: nonempty.annotate({ description: "One plain line: what changed, why not, or your question." }),
+    anchor: Schema.optionalKey(Schema.Struct({
+      ...UpdateAnchor.fields,
+      path: Path,
+      side: DescribedSide,
+      text: Schema.optionalKey(described("The lines now, if you have them.")),
+    }).annotate({ description: "Where the change now lives, when it moved." })),
+  })).check(Schema.isMinLength(1)),
 });
 
-const Walkthrough = Type.Object({
-  requestId: Type.Optional(Type.String({ description: "The W id from the Vantage message. Omit when the user asked in Pi rather than from Neovim." })),
-  title: Type.String({ minLength: 1 }),
-  summary: Type.String({ minLength: 1, description: "Two to four sentences: what the tour covers and the path it takes." }),
-  stops: Type.Array(Stop, { minItems: 1, maxItems: 100 }),
+const tourFields = {
+  title: nonempty,
+  stops: Schema.Array(Stop).check(Schema.isBetweenLength(1, 100)),
+};
+
+const Walkthrough = Schema.Struct({
+  requestId: Schema.optionalKey(described("The W id from the Vantage message. Omit when the user asked in Pi rather than from Neovim.")),
+  ...tourFields,
+  summary: nonempty.annotate({ description: "Two to four sentences: what the tour covers and the path it takes." }),
 });
 
-const DiffTour = Type.Object({
-  requestId: Type.Optional(Type.String({ description: "The T id from the Vantage message. Omit when the user asked in Pi rather than from Neovim." })),
-  title: Type.String({ minLength: 1 }),
-  summary: Type.String({ minLength: 1, description: "Two to four sentences: what changed and the path the tour takes." }),
-  comparison: Type.Object({
-    base: Type.String({ minLength: 1, description: "Base commit or ref; resolved to a commit." }),
-    target: Type.String({ minLength: 1, description: '"worktree" for uncommitted work, or a commit or ref.' }),
+const DiffTour = Schema.Struct({
+  requestId: Schema.optionalKey(described("The T id from the Vantage message. Omit when the user asked in Pi rather than from Neovim.")),
+  ...tourFields,
+  summary: nonempty.annotate({ description: "Two to four sentences: what changed and the path the tour takes." }),
+  comparison: Schema.Struct({
+    base: nonempty.annotate({ description: "Base commit or ref; resolved to a commit." }),
+    target: nonempty.annotate({ description: '"worktree" for uncommitted work, or a commit or ref.' }),
   }),
-  stops: Type.Array(Stop, { minItems: 1, maxItems: 100 }),
 });
 
-const Annotate = Type.Object({
-  annotateId: Type.String({ description: "The A id from the Vantage message." }),
-  blocks: Type.Array(Type.Object({ line: Line, text: Type.String({ minLength: 1, description: "One to four sentences." }) })),
+const Annotate = Schema.Struct({
+  annotateId: described("The A id from the Vantage message."),
+  blocks: Schema.Array(Schema.Struct({ line: PositiveLine, text: nonempty.annotate({ description: "One to four sentences." }) })),
 });
 
-export interface ReviewTool {
+interface ReviewTool {
   name: string;
   label: string;
   description: string;
-  parameters: TSchema;
-  /** Active from session start; the rest switch on when Vantage first asks the agent something. */
+  parameters: TUnsafe<Schema.Json>;
   alwaysActive: boolean;
-  run(review: Review, params: Json): string | Promise<string>;
+  run(review: ReviewOperations, params: Schema.Json): Effect.Effect<string, ReviewError>;
 }
 
-interface TypedTool<P extends TSchema> extends Omit<ReviewTool, "parameters" | "run"> {
+interface TypedTool<P extends Schema.ConstraintDecoder<unknown>> extends Omit<ReviewTool, "parameters" | "run"> {
   parameters: P;
-  run(review: Review, params: Static<P>): string | Promise<string>;
+  run(review: ReviewOperations, params: P["Type"]): Effect.Effect<string, ReviewError>;
 }
 
-/** Erases the parameter type for the tool list, re-checking params so run only sees what its schema allows. */
-function tool<P extends TSchema>(definition: TypedTool<P>): ReviewTool {
+function tool<P extends Schema.ConstraintDecoder<unknown>>(definition: TypedTool<P>): ReviewTool {
+  const { schema, definitions } = Schema.toJsonSchemaDocument(definition.parameters);
+  const decode = Schema.decodeUnknownEffect(definition.parameters);
+
   return {
     ...definition,
-    run: (review, params) => {
-      if (!Value.Check(definition.parameters, params)) {
-        throw new ReviewError("invalid", `${definition.name}: parameters do not match the schema`);
-      }
-      return definition.run(review, params);
-    },
+    // Pi requires TypeBox metadata; validation and the JSON Schema share one source.
+    parameters: Type.Unsafe<Schema.Json>({ ...schema, $defs: definitions }),
+    run: (review, params) => decode(params).pipe(
+      Effect.mapError(() => rejection("invalid", `${definition.name}: parameters do not match the schema`)),
+      Effect.flatMap((decoded) => definition.run(review, decoded)),
+    ),
   };
 }
 
-export const TOOLS: ReviewTool[] = [
+export const TOOLS: readonly ReviewTool[] = [
   tool({
     name: "vantage_answer",
     label: "Vantage answer",
@@ -118,8 +116,7 @@ export const TOOLS: ReviewTool[] = [
   tool({
     name: "vantage_walkthrough",
     label: "Vantage walkthrough",
-    description:
-      "Publish an ordered walkthrough of code to the user's Neovim, replacing the previous one. Use it for a Vantage walkthrough request, or when the user asks you to walk them through code or your changes in their editor.",
+    description: "Publish an ordered walkthrough of code to the user's Neovim, replacing the previous one. Use it for a Vantage walkthrough request, or when the user asks you to walk them through code or your changes in their editor.",
     parameters: Walkthrough,
     alwaysActive: true,
     run: (review, params) => review.walkthrough(params),
@@ -127,8 +124,7 @@ export const TOOLS: ReviewTool[] = [
   tool({
     name: "vantage_diff_tour",
     label: "Vantage diff tour",
-    description:
-      "Publish a guided tour of a git diff to the user's Neovim (opened in Diffview), replacing the previous one. Use it for a Vantage diff tour request, or when the user asks for a tour of changes in their editor.",
+    description: "Publish a guided tour of a git diff to the user's Neovim (opened in Diffview), replacing the previous one. Use it for a Vantage diff tour request, or when the user asks for a tour of changes in their editor.",
     parameters: DiffTour,
     alwaysActive: true,
     run: (review, params) => review.diffTour(params),

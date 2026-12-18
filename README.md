@@ -68,10 +68,13 @@ this repository installed as a Pi package. Diffview is optional; diff tours and
    }
    ```
 
-2. Install the extension in Pi from the same checkout, then `/reload` in Pi:
+2. Install the extension's dependencies in the same checkout using Node.js
+   22.18 or newer, then register it with Pi and run `/reload`:
 
    ```bash
-   pi install /path/to/vantage-nvim
+   cd /path/to/vantage-nvim
+   npm ci --omit=dev
+   pi install "$PWD"
    ```
 
 3. Start `pi` in the workspace root you edit in Neovim. Discovery matches the
@@ -453,10 +456,12 @@ make run          # a Neovim with only this plugin loaded
 
 Layout:
 
-- `pi-vantage-nvim/` is the Pi extension: `state.ts` (types and the reducer),
-  `store.ts`, `actions.ts` (what Neovim may send), `messages.ts` (what the agent
-  reads), `review.ts` (behavior behind a `PiPort`), `tools.ts`, `server.ts` (the
-  socket), `index.ts` (Pi wiring). Tests run against a fake `PiPort`.
+- `pi-vantage-nvim/` is the Pi extension. `index.ts` owns the interactive session
+  runtime; `server.ts` serves Neovim over its scoped Unix socket. `review.ts`
+  applies actions and replies through `store.ts` and the pure reducer in
+  `state.ts`. Effect Schema defines the wire, session-log and tool contracts in
+  `protocol.ts`, `actions.ts`, `events.ts` and `tools.ts`. Tests use real local
+  sockets and Git fixtures, and load and invoke the extension in Pi offline.
 - `lua/vantage/review/` is the Neovim side: `client.lua` (socket), `core.lua`
   (state and actions, no windows), `anchors.lua`, `git.lua`, and `ui/`.
 - `nvim/tests/` is the Lua suite. `support/extension_host.ts` runs the real

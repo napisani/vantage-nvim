@@ -1,134 +1,156 @@
-// Pi wiring for pi-vantage-nvim: replay on session start, the socket for
-// Neovim, the reply tools, and the Pi events that drive delivery and busy state.
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
 import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Json } from "./actions.ts";
-import { detailsOf, MESSAGE_TYPE, Review, type PiPort, type VantageDetails } from "./review.ts";
-import { socketPath, startServer } from "./server.ts";
-import { Snapshots } from "./snapshots.ts";
-import { ReviewError, type ReviewEvent } from "./state.ts";
+import { Context, DateTime, Effect, Exit, Layer, ManagedRuntime, Ref, Schema, Semaphore } from "effect";
+import { rejection } from "./contracts.ts";
+import { ReviewEvent } from "./events.ts";
+import { runGit, workspaceRoot } from "./git.ts";
+import { detailsOf, MESSAGE_TYPE, Review, reviewLayer, type PiPort, type ReviewOperations, type VantageDetails } from "./review.ts";
+import { socketPath, startServer, type SocketError } from "./server.ts";
+import { Snapshots, snapshotsLayer } from "./snapshots.ts";
 import { replay } from "./store.ts";
 import { TOOLS } from "./tools.ts";
 
 export const ENTRY_TYPE = "vantage-review";
-const run = promisify(execFile);
+const encodeEvent = Schema.encodeEffect(ReviewEvent);
 
-/** The git root above `cwd`, else `cwd`: the same rule Neovim uses, so a Pi started in a subdirectory still matches. */
-export function workspaceRoot(cwd: string): string {
-  try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || cwd;
-  } catch {
-    return cwd;
-  }
+class Session extends Context.Service<Session, {
+  review: ReviewOperations;
+  snapshots: Snapshots["Service"];
+}>()("vantage-nvim/Session") {}
+
+function portFor(pi: ExtensionAPI, ctx: ExtensionContext, root: string): PiPort {
+  return {
+    sendMessage: (content, details) => Effect.sync(() => {
+      pi.sendMessage<VantageDetails>({ customType: MESSAGE_TYPE, content, display: true, details }, { triggerTurn: true, deliverAs: "followUp" });
+    }),
+    inform: (content, details) => Effect.sync(() => {
+      pi.sendMessage<VantageDetails>({ customType: MESSAGE_TYPE, content, display: true, details }, { triggerTurn: false, deliverAs: "nextTurn" });
+    }),
+    appendEntry: (event) => encodeEvent(event).pipe(
+      Effect.catchTag("SchemaError", () => Effect.die(new Error("Cannot encode Vantage review event"))),
+      Effect.map((encoded) => pi.appendEntry(ENTRY_TYPE, encoded)),
+    ),
+    activateTools: () => Effect.sync(() => pi.setActiveTools([...new Set([...pi.getActiveTools(), ...TOOLS.map((t) => t.name)])])),
+    session: Effect.sync(() => ({ id: ctx.sessionManager.getSessionId(), name: pi.getSessionName() })),
+    skills: Effect.sync(() => pi.getCommands().flatMap((c) => c.source === "skill" ? [{ name: c.name, description: c.description }] : [])),
+    now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+    git: (args) => runGit(root, args),
+  };
 }
 
-function eventsOf(ctx: ExtensionContext): ReviewEvent[] {
-  // SAFETY: only this extension appends ENTRY_TYPE entries, and it always appends a ReviewEvent.
-  return ctx.sessionManager.getBranch().flatMap((entry) => (entry.type === "custom" && entry.customType === ENTRY_TYPE ? [entry.data as ReviewEvent] : []));
+function sessionLayer(pi: ExtensionAPI, ctx: ExtensionContext) {
+  return Layer.unwrap(Effect.gen(function* () {
+    const root = yield* workspaceRoot(ctx.cwd);
+    const port = portFor(pi, ctx, root);
+    const session = yield* port.session;
+    const entries = ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "custom" && entry.customType === ENTRY_TYPE ? [entry.data] : []);
+    const initial = replay(entries, session.id);
+
+    const service = Effect.gen(function* () {
+      const review = yield* Review;
+      const snapshots = yield* Snapshots;
+      yield* review.setBusy(!ctx.isIdle());
+      yield* startServer({ socketPath: yield* socketPath(root), workspaceRoot: root, review: Effect.succeed(review), session: port.session });
+      yield* snapshots.prune.pipe(Effect.catchTag("GitError", () => Effect.void), Effect.forkScoped);
+
+      return Session.of({ review, snapshots });
+    });
+
+    return Layer.effect(Session, service).pipe(Layer.provide([reviewLayer(port, initial), snapshotsLayer(root)]));
+  }));
 }
 
-/** The first text of a run's starting message, for labelling its turn. */
 function promptOf(event: BeforeAgentStartEvent): string {
   if (event.messageType === "user") {
     return event.prompt;
   }
+
   const { content } = event.message;
+
   return Array.isArray(content) ? (content.find((part) => part.type === "text")?.text ?? "") : content;
 }
 
+const status = Effect.fnUntraced(function*(ctx: ExtensionContext, review?: ReviewOperations) {
+  const open = review ? (yield* review.state).threads.filter((t) => !t.resolved && t.status !== "cancelled").length : 0;
+  ctx.ui.setStatus("vantage", `vantage · ${open} open`);
+});
+
 export default function piVantageNvim(pi: ExtensionAPI): void {
-  let review: Review | undefined;
-  let close: (() => Promise<void>) | undefined;
-  let snapshots: Snapshots | undefined;
-  let prompt = "";
+  const active = Ref.makeUnsafe<ManagedRuntime.ManagedRuntime<Session, SocketError> | undefined>(undefined);
+  const prompt = Ref.makeUnsafe("");
+  const lifecycle = Semaphore.makeUnsafe(1);
+  const close = Ref.getAndSet(active, undefined).pipe(Effect.flatMap((runtime) => runtime?.disposeEffect ?? Effect.void));
+  const current = () => Effect.runSync(Ref.get(active));
 
-  const port = (ctx: ExtensionContext, root: string): PiPort => ({
-    sendMessage: (content, details) =>
-      void pi.sendMessage<VantageDetails>({ customType: MESSAGE_TYPE, content, display: true, details }, { triggerTurn: true, deliverAs: "followUp" }),
-    inform: (content, details) => void pi.sendMessage<VantageDetails>({ customType: MESSAGE_TYPE, content, display: true, details }, { triggerTurn: false, deliverAs: "nextTurn" }),
-    appendEntry: (event) => pi.appendEntry(ENTRY_TYPE, event),
-    activateTools: () => pi.setActiveTools([...new Set([...pi.getActiveTools(), ...TOOLS.map((t) => t.name)])]),
-    session: () => ({ id: ctx.sessionManager.getSessionId(), name: pi.getSessionName() }),
-    skills: () => pi.getCommands().flatMap((c) => (c.source === "skill" ? [{ name: c.name, description: c.description }] : [])),
-    now: () => new Date().toISOString(),
-    git: async (args) => (await run("git", ["-C", root, ...args])).stdout.trim(),
-  });
+  pi.on("session_start", (_event, ctx) => Effect.runPromise(lifecycle.withPermit(Effect.gen(function* () {
+    yield* close;
 
-  const status = (ctx: ExtensionContext) => {
-    const open = review?.state.threads.filter((t) => !t.resolved && t.status !== "cancelled").length ?? 0;
-    ctx.ui.setStatus("vantage", `vantage · ${open} open`);
-  };
-
-  pi.on("session_start", async (_event, ctx) => {
-    await close?.();
-    close = undefined;
-    review = undefined;
-    snapshots = undefined;
-    // Only the interactive TUI serves Neovim; print and RPC runs never advertise a socket.
+    // Print and RPC sessions must not advertise an editor endpoint.
     if (ctx.mode !== "tui") {
       return;
     }
-    const sessionId = ctx.sessionManager.getSessionId();
-    const root = workspaceRoot(ctx.cwd);
-    snapshots = new Snapshots(root);
-    // Outside git, or with git failing, turns are simply not recorded.
-    void snapshots.prune().catch(() => undefined);
-    const current = new Review(port(ctx, root), replay(eventsOf(ctx), sessionId));
-    review = current;
-    current.setBusy(!ctx.isIdle());
-    const path = socketPath(root);
-    close = await startServer({
-      socketPath: path,
-      workspaceRoot: root,
-      review: () => review,
-      session: () => ({ id: ctx.sessionManager.getSessionId(), name: pi.getSessionName() }),
-    });
-    status(ctx);
-  });
 
-  pi.on("session_shutdown", async () => {
-    await close?.();
-    close = undefined;
-    review = undefined;
-    snapshots = undefined;
-  });
+    const runtime = ManagedRuntime.make(sessionLayer(pi, ctx));
+    yield* runtime.contextEffect.pipe(
+      Effect.flatMap((context) => status(ctx, Context.get(context, Session).review)),
+      Effect.flatMap(() => Ref.set(active, runtime)),
+      Effect.onExit((exit) => Exit.isFailure(exit) ? runtime.disposeEffect : Effect.void),
+    );
+  }))));
+
+  pi.on("session_shutdown", () => Effect.runPromise(lifecycle.withPermit(close)));
 
   pi.on("before_agent_start", (event) => {
-    prompt = promptOf(event);
+    Effect.runSync(Ref.set(prompt, promptOf(event)));
   });
 
-  // Pi awaits agent_start before the first model request, so the snapshot predates every edit of the run.
-  pi.on("agent_start", async (_event, ctx) => {
-    review?.setBusy(true);
-    status(ctx);
-    const label = prompt;
-    prompt = "";
-    const current = review;
-    const start = await snapshots?.take("vantage: before turn").catch(() => undefined);
-    if (start && current === review) {
-      current?.turnStarted(start, label);
+  pi.on("agent_start", (_event, ctx) => {
+    const label = Effect.runSync(Ref.getAndSet(prompt, ""));
+    const runtime = current();
+
+    if (!runtime) {
+      return Effect.runPromise(status(ctx));
     }
+
+    // Pi awaits this hook before the first model request can edit the tree.
+    return runtime.runPromise(Effect.gen(function* () {
+      const { review, snapshots } = yield* Session;
+      yield* review.setBusy(true);
+      yield* status(ctx, review);
+      const start = yield* snapshots.take("vantage: before turn").pipe(Effect.catchTags({ GitError: () => Effect.void, ScratchIndexError: () => Effect.void }));
+
+      if (start) {
+        yield* review.turnStarted(start, label);
+      }
+    }));
   });
 
-  pi.on("agent_end", async (_event, ctx) => {
-    review?.setBusy(false);
-    status(ctx);
-    const current = review;
-    const end = await snapshots?.take("vantage: after turn").catch(() => undefined);
-    if (end && current === review) {
-      current?.turnEnded(end);
+  pi.on("agent_end", (_event, ctx) => {
+    const runtime = current();
+
+    if (!runtime) {
+      return Effect.runPromise(status(ctx));
     }
+
+    return runtime.runPromise(Effect.gen(function* () {
+      const { review, snapshots } = yield* Session;
+      yield* review.setBusy(false);
+      yield* status(ctx, review);
+      const end = yield* snapshots.take("vantage: after turn").pipe(Effect.catchTags({ GitError: () => Effect.void, ScratchIndexError: () => Effect.void }));
+
+      if (end) {
+        yield* review.turnEnded(end);
+      }
+    }));
   });
 
-  pi.on("message_start", (event) => {
-    review?.delivered(detailsOf(event.message));
-  });
+  pi.on("message_start", (event) => current()?.runPromise(Session.pipe(
+    Effect.flatMap(({ review }) => review.delivered(detailsOf(event.message))),
+  )));
 
-  pi.on("context", (event) => {
-    const messages = review?.rewriteContext(event.messages);
-    return messages ? { messages } : undefined;
-  });
+  pi.on("context", (event) => current()?.runPromise(Session.pipe(
+    Effect.flatMap(({ review }) => review.rewriteContext(event.messages)),
+    Effect.map((messages) => messages ? { messages } : undefined),
+  )));
 
   for (const tool of TOOLS) {
     pi.registerTool({
@@ -138,22 +160,20 @@ export default function piVantageNvim(pi: ExtensionAPI): void {
       parameters: tool.parameters,
       defaultActive: tool.alwaysActive,
       executionMode: "sequential",
-      async execute(_id, params, _signal, _onUpdate, ctx) {
-        if (!review) {
-          throw new Error("pi-vantage-nvim serves only the interactive Pi TUI");
+      execute(_id, params, signal, _onUpdate, ctx) {
+        const runtime = current();
+
+        if (!runtime) {
+          return Effect.runPromise(rejection("invalid", "pi-vantage-nvim serves only the interactive Pi TUI"), { signal });
         }
-        try {
-          // SAFETY: Pi parses tool-call arguments from JSON and checks them against the tool's schema.
-          const text = await tool.run(review, params as Json);
-          status(ctx);
+
+        return runtime.runPromise(Effect.gen(function* () {
+          const { review } = yield* Session;
+          const text = yield* tool.run(review, params);
+          yield* status(ctx, review);
+
           return { content: [{ type: "text" as const, text }], details: undefined };
-        } catch (error) {
-          // Expected failures become tool errors the model can read and fix.
-          if (error instanceof ReviewError) {
-            throw new Error(error.message);
-          }
-          throw error;
-        }
+        }), { signal });
       },
     });
   }

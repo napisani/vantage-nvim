@@ -1,0 +1,314 @@
+{
+  "entries": [
+    {
+      "type": "thread.created",
+      "thread": {
+        "id": "Q1",
+        "messages": [
+          {
+            "role": "user",
+            "text": "Why retry here?",
+            "at": "2026-11-10T00:00:01.000Z"
+          }
+        ],
+        "lens": "plain English",
+        "resolved": false,
+        "createdAt": "2026-11-10T00:00:01.000Z",
+        "updatedAt": "2026-11-10T00:00:01.000Z",
+        "kind": "question",
+        "status": "sent",
+        "anchor": {
+          "path": "src/upload.ts",
+          "startLine": 40,
+          "endLine": 42,
+          "side": "current",
+          "text": "if (retries > 3) {"
+        },
+        "preset": "explain"
+      },
+      "at": "2026-11-10T00:00:01.000Z"
+    },
+    {
+      "type": "message.queued",
+      "messageId": "m1",
+      "ids": [
+        "Q1"
+      ]
+    },
+    {
+      "type": "message.delivered",
+      "messageId": "m1",
+      "at": "2026-11-10T00:00:02.000Z"
+    },
+    {
+      "type": "answer.posted",
+      "id": "Q1",
+      "text": "A request can time out.",
+      "refs": [
+        {
+          "path": "src/upload.ts",
+          "startLine": 40,
+          "endLine": 42
+        }
+      ],
+      "at": "2026-11-10T00:00:03.000Z"
+    },
+    {
+      "type": "thread.created",
+      "thread": {
+        "id": "R1",
+        "kind": "change",
+        "status": "pending",
+        "messages": [
+          {
+            "role": "user",
+            "text": "Use backoff",
+            "at": "2026-11-10T00:00:04.000Z"
+          }
+        ],
+        "resolved": false,
+        "createdAt": "2026-11-10T00:00:04.000Z",
+        "updatedAt": "2026-11-10T00:00:04.000Z"
+      },
+      "at": "2026-11-10T00:00:04.000Z"
+    },
+    {
+      "type": "round.sent",
+      "round": 1,
+      "ids": [
+        "R1"
+      ],
+      "at": "2026-11-10T00:00:05.000Z"
+    },
+    {
+      "type": "message.queued",
+      "messageId": "m2",
+      "ids": [
+        "R1"
+      ]
+    },
+    {
+      "type": "round.recalled",
+      "ids": [
+        "R1"
+      ],
+      "at": "2026-11-10T00:00:06.000Z"
+    },
+    {
+      "type": "message.withdrawn",
+      "messageId": "m2",
+      "ids": [
+        "R1"
+      ]
+    },
+    {
+      "type": "thread.created",
+      "thread": {
+        "id": "W1",
+        "messages": [
+          {
+            "role": "user",
+            "text": "Show the upload code",
+            "at": "2026-11-10T00:00:07.000Z"
+          }
+        ],
+        "resolved": false,
+        "createdAt": "2026-11-10T00:00:07.000Z",
+        "updatedAt": "2026-11-10T00:00:07.000Z",
+        "kind": "walkthrough",
+        "status": "sent"
+      },
+      "at": "2026-11-10T00:00:07.000Z"
+    },
+    {
+      "type": "message.queued",
+      "messageId": "m3",
+      "ids": [
+        "W1"
+      ]
+    },
+    {
+      "type": "tour.published",
+      "tour": {
+        "id": "tour-1",
+        "kind": "walkthrough",
+        "title": "Upload",
+        "summary": "Follow the retry.",
+        "stops": [
+          {
+            "ref": {
+              "path": "src/upload.ts",
+              "startLine": 40,
+              "endLine": 42,
+              "side": "current"
+            },
+            "title": "Retry",
+            "note": "Try again with backoff."
+          }
+        ],
+        "requestId": "W1",
+        "createdAt": "2026-11-10T00:00:08.000Z"
+      },
+      "at": "2026-11-10T00:00:08.000Z"
+    },
+    {
+      "type": "turn.started",
+      "turn": {
+        "n": 1,
+        "prompt": "Show the upload code",
+        "start": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "startedAt": "2026-11-10T00:00:09.000Z"
+      }
+    },
+    {
+      "type": "turn.ended",
+      "n": 1,
+      "end": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "at": "2026-11-10T00:00:10.000Z"
+    }
+  ],
+  "state": {
+    "version": 1,
+    "revision": 14,
+    "base": null,
+    "threads": [
+      {
+        "id": "Q1",
+        "messages": [
+          {
+            "role": "user",
+            "text": "Why retry here?",
+            "at": "2026-11-10T00:00:01.000Z"
+          },
+          {
+            "role": "agent",
+            "text": "A request can time out.",
+            "at": "2026-11-10T00:00:03.000Z",
+            "refs": [
+              {
+                "path": "src/upload.ts",
+                "startLine": 40,
+                "endLine": 42
+              }
+            ]
+          }
+        ],
+        "lens": "plain English",
+        "resolved": false,
+        "createdAt": "2026-11-10T00:00:01.000Z",
+        "updatedAt": "2026-11-10T00:00:03.000Z",
+        "kind": "question",
+        "status": "answered",
+        "anchor": {
+          "path": "src/upload.ts",
+          "startLine": 40,
+          "endLine": 42,
+          "side": "current",
+          "text": "if (retries > 3) {"
+        },
+        "preset": "explain"
+      },
+      {
+        "id": "R1",
+        "kind": "change",
+        "status": "pending",
+        "messages": [
+          {
+            "role": "user",
+            "text": "Use backoff",
+            "at": "2026-11-10T00:00:04.000Z"
+          }
+        ],
+        "resolved": false,
+        "createdAt": "2026-11-10T00:00:04.000Z",
+        "updatedAt": "2026-11-10T00:00:06.000Z"
+      },
+      {
+        "id": "W1",
+        "messages": [
+          {
+            "role": "user",
+            "text": "Show the upload code",
+            "at": "2026-11-10T00:00:07.000Z"
+          },
+          {
+            "role": "agent",
+            "text": "Published \"Upload\" (1 stops).",
+            "at": "2026-11-10T00:00:08.000Z"
+          }
+        ],
+        "resolved": false,
+        "createdAt": "2026-11-10T00:00:07.000Z",
+        "updatedAt": "2026-11-10T00:00:08.000Z",
+        "kind": "walkthrough",
+        "status": "done",
+        "tourId": "tour-1"
+      }
+    ],
+    "tours": [
+      {
+        "id": "tour-1",
+        "kind": "walkthrough",
+        "title": "Upload",
+        "summary": "Follow the retry.",
+        "stops": [
+          {
+            "ref": {
+              "path": "src/upload.ts",
+              "startLine": 40,
+              "endLine": 42,
+              "side": "current"
+            },
+            "title": "Retry",
+            "note": "Try again with backoff."
+          }
+        ],
+        "requestId": "W1",
+        "createdAt": "2026-11-10T00:00:08.000Z"
+      }
+    ],
+    "nextId": {
+      "Q": 2,
+      "R": 2,
+      "W": 2,
+      "T": 1,
+      "tour": 2,
+      "message": 4
+    },
+    "round": 1,
+    "outbox": [
+      {
+        "messageId": "m2",
+        "ids": [
+          "R1"
+        ],
+        "delivered": false,
+        "withdrawn": [
+          "R1"
+        ]
+      },
+      {
+        "messageId": "m3",
+        "ids": [
+          "W1"
+        ],
+        "delivered": false,
+        "withdrawn": []
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "prompt": "Show the upload code",
+        "start": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "startedAt": "2026-11-10T00:00:09.000Z",
+        "end": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "endedAt": "2026-11-10T00:00:10.000Z"
+      }
+    ],
+    "agent": {
+      "busy": false,
+      "sessionId": "session-1"
+    }
+  }
+}

@@ -1,60 +1,63 @@
-import { emptyState, reduce, type ReviewEvent, type ReviewState } from "./state.ts";
+import { Effect, Ref, Result, Schema } from "effect";
+import { ReviewEvent, type ReviewState } from "./events.ts";
+import { emptyState, reduce } from "./state.ts";
 
-export interface StoreHooks {
-  persist(event: ReviewEvent): void;
-  broadcast(state: ReviewState): void;
+interface StoreHooks {
+  persist(event: ReviewEvent): Effect.Effect<void>;
+  broadcast(state: ReviewState): Effect.Effect<void>;
 }
 
-/** Holds the one review state. A batch of events applies whole or not at all. */
-export class Store {
-  #state: ReviewState;
-  readonly #hooks: StoreHooks;
+/** Batch validation precedes persistence; callers serialize changes to the store. */
+export const openStore = Effect.fnUntraced(function*(hooks: StoreHooks, initial: ReviewState) {
+  const state = yield* Ref.make(initial);
 
-  constructor(hooks: StoreHooks, initial: ReviewState = emptyState()) {
-    this.#hooks = hooks;
-    this.#state = initial;
-  }
+  const dispatch = Effect.fnUntraced(function*(...events: ReviewEvent[]) {
+    const current = yield* Ref.get(state);
+    let next = current;
 
-  get state(): ReviewState {
-    return this.#state;
-  }
-
-  /** Reduces every event first, so an invalid one leaves nothing persisted. */
-  dispatch(...events: ReviewEvent[]): ReviewState {
-    if (!events.length) {
-      return this.#state;
-    }
-    let next = this.#state;
     for (const event of events) {
-      next = reduce(next, event);
+      next = yield* Effect.fromResult(reduce(next, event));
     }
-    this.#state = next;
-    for (const event of events) {
-      this.#hooks.persist(event);
+
+    if (events.length) {
+      yield* Ref.set(state, next);
+      yield* Effect.forEach(events, hooks.persist, { discard: true });
+      yield* hooks.broadcast(next);
     }
-    this.#hooks.broadcast(next);
+
     return next;
-  }
+  });
 
-  setAgent(agent: ReviewState["agent"]): void {
-    const current = this.#state.agent;
-    if (current.busy === agent.busy && current.sessionId === agent.sessionId && current.sessionName === agent.sessionName) {
-      return;
+  const setAgent = Effect.fnUntraced(function*(agent: ReviewState["agent"]) {
+    const current = yield* Ref.get(state);
+
+    if (current.agent.busy !== agent.busy || current.agent.sessionId !== agent.sessionId || current.agent.sessionName !== agent.sessionName) {
+      const next = { ...current, agent, revision: current.revision + 1 };
+      yield* Ref.set(state, next);
+      yield* hooks.broadcast(next);
     }
-    this.#state = { ...this.#state, agent, revision: this.#state.revision + 1 };
-    this.#hooks.broadcast(this.#state);
-  }
-}
+  });
 
-/** Rebuilds state from logged events, skipping any the current reducer rejects. */
-export function replay(events: readonly ReviewEvent[], sessionId: string): ReviewState {
+  return { state: Ref.get(state), dispatch, setAgent };
+});
+
+const decodeEvent = Schema.decodeUnknownResult(ReviewEvent);
+
+/** Unknown or rejected session entries must not discard the rest of the review. */
+export function replay<A>(entries: Iterable<A>, sessionId: string): ReviewState {
   let state = emptyState(sessionId);
-  for (const event of events) {
-    try {
-      state = reduce(state, event);
-    } catch {
-      // An event a newer or older reducer disagrees with is dropped rather than losing the session.
+
+  for (const entry of entries) {
+    const event = decodeEvent(entry);
+
+    if (Result.isSuccess(event)) {
+      const next = reduce(state, event.success);
+
+      if (Result.isSuccess(next)) {
+        state = next.success;
+      }
     }
   }
+
   return state;
 }

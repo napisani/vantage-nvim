@@ -1,46 +1,52 @@
-// The wire between Neovim and the extension: one JSON object per line over an
-// owner-only Unix socket. Every message carries `v`; each side stamps it in one
-// place (Connection.send here, protocol.encode in lua/vantage/review/protocol.lua).
-// Action payloads are in actions.ts; Lua builds them in lua/vantage/review/init.lua.
-import { Type, type Static } from "typebox";
-import type { AnnotateId, ReviewState, ThreadId } from "./state.ts";
+import { Schema } from "effect";
+import { AnnotateId, ErrorCode, ThreadId } from "./contracts.ts";
+import { ReviewState } from "./events.ts";
 
 export const PROTOCOL_VERSION = 1;
-/** Bytes per line, either direction. */
+
+/** Maximum input frame size, excluding its newline delimiter. */
 export const MAX_LINE_BYTES = 4 * 1024 * 1024;
 
-export type ErrorCode = "version" | "workspace" | "session-changed" | "unknown-id" | "bad-transition" | "invalid" | "busy-recall" | "no-agent";
+const WireInteger = Schema.Number.check(Schema.makeFilter(Number.isInteger));
+const Action = Schema.StructWithRest(Schema.Struct({ type: Schema.String }), [Schema.Record(Schema.String, Schema.Json)]);
 
-export interface Block {
-  line: number;
-  text: string;
-}
-
-/** What Neovim sends: probe and hello open a connection, action and skills follow it. */
-export const ClientEnvelopeSchema = Type.Object({
-  v: Type.Number(),
-  kind: Type.String(),
-  id: Type.Optional(Type.Integer()),
-  workspaceRoot: Type.Optional(Type.String()),
-  sessionId: Type.Optional(Type.String()),
-  action: Type.Optional(Type.Object({ type: Type.String() }, { additionalProperties: true })),
+export const ClientEnvelope = Schema.Struct({
+  v: Schema.Finite,
+  kind: Schema.String,
+  id: Schema.optional(WireInteger),
+  workspaceRoot: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  action: Schema.optional(Action),
 });
-export type ClientEnvelope = Static<typeof ClientEnvelopeSchema>;
 
-/** What the extension sends, before Connection.send stamps the version. */
-export type ServerMessage =
-  | { kind: "probe"; sessionId: string; sessionName?: string; workspaceRoot: string; pid: number }
-  | { kind: "state"; state: ReviewState }
-  | { kind: "ack"; id: number; threadId?: ThreadId; annotateId?: AnnotateId }
-  | { kind: "error"; id?: number; code: ErrorCode; message: string }
-  | { kind: "annotations"; annotateId: AnnotateId; path: string; blocks: Block[] }
-  | { kind: "annotateFailed"; annotateId: AnnotateId; reason: string }
-  | { kind: "skills"; id: number; skills: { name: string; description?: string }[] }
-  | { kind: "published"; tourId: string; unrequested: boolean };
+export type ClientEnvelope = typeof ClientEnvelope.Type;
 
-/** A server message as it goes on the wire. */
-export type WireMessage = ServerMessage & { v: typeof PROTOCOL_VERSION };
+export const decodeEnvelope = Schema.decodeUnknownEffect(Schema.fromJsonString(ClientEnvelope));
 
-export function stamp(message: ServerMessage): WireMessage {
-  return { v: PROTOCOL_VERSION, ...message };
-}
+const Block = Schema.Struct({ line: WireInteger, text: Schema.String });
+
+export type Block = typeof Block.Type;
+
+const Skill = Schema.Struct({ name: Schema.String, description: Schema.optional(Schema.String) });
+const message = <T extends string, F extends Schema.Struct.Fields>(kind: T, fields: F) => Schema.Struct({ v: Schema.Literal(PROTOCOL_VERSION), kind: Schema.Literal(kind), ...fields });
+
+const WireMessage = Schema.Union([
+  message("probe", { sessionId: Schema.String, sessionName: Schema.optional(Schema.String), workspaceRoot: Schema.String, pid: WireInteger }),
+  message("state", { state: ReviewState }),
+  message("ack", { id: WireInteger, threadId: Schema.optional(ThreadId), annotateId: Schema.optional(AnnotateId) }),
+  message("error", { id: Schema.optional(WireInteger), code: ErrorCode, message: Schema.String }),
+  message("annotations", { annotateId: AnnotateId, path: Schema.String, blocks: Schema.Array(Block) }),
+  message("annotateFailed", { annotateId: AnnotateId, reason: Schema.String }),
+  message("skills", { id: WireInteger, skills: Schema.Array(Skill) }),
+  message("published", { tourId: Schema.String, unrequested: Schema.Boolean }),
+]);
+
+export type WireMessage = typeof WireMessage.Type;
+
+type Unversioned<T> = T extends WireMessage ? Omit<T, "v"> : never;
+
+export type ServerMessage = Unversioned<WireMessage>;
+
+const wire = Schema.fromJsonString(WireMessage);
+export const decodeWire = Schema.decodeUnknownEffect(wire);
+export const encodeWire = (message: ServerMessage) => Schema.encodeEffect(wire)({ v: PROTOCOL_VERSION, ...message });

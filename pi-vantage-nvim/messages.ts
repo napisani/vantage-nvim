@@ -1,6 +1,6 @@
 // The text the agent reads. Each message ends with what to do and which tool
 // answers it, so the agent needs no skill to serve Vantage.
-import type { Anchor, ChangeRequest, QuestionThread, ReviewBase, ReviewState, Thread, ThreadId, TourRequest } from "./state.ts";
+import type { Anchor, ChangeRequest, QuestionThread, ReviewBase, ReviewState, Thread, ThreadId, TourRequest } from "./events.ts";
 
 export const MESSAGE_PREFIX = "Vantage · ";
 
@@ -8,7 +8,7 @@ export interface AnnotatePrompt {
   annotateId: string;
   path: string;
   scope: string;
-  lines: { line: number; text: string }[];
+  lines: readonly { line: number; text: string }[];
   budget: number;
   lens?: string;
 }
@@ -21,6 +21,7 @@ export function where(anchor: Anchor | undefined): string {
   if (!anchor) {
     return "the workspace as a whole";
   }
+
   return `${anchor.path}:${span(anchor.startLine, anchor.endLine)} (${anchor.side === "base" ? "removed code, base side" : "current code"})`;
 }
 
@@ -32,10 +33,13 @@ export function diffCommand(base: ReviewBase): string {
 
 function baseLines(state: ReviewState): string[] {
   const { base } = state;
+
   if (!base) {
     return [];
   }
+
   const target = base.target.kind === "worktree" ? "the working tree" : base.target.commit.slice(0, 12);
+
   return [`Review base: ${base.ref} (merge base ${base.mergeBase.slice(0, 12)}) against ${target}. Diff: ${diffCommand(base)}`];
 }
 
@@ -47,11 +51,13 @@ function quoted(anchor: Anchor | undefined): string[] {
   if (!anchor || !anchor.text.trim()) {
     return [];
   }
+
   return ["The lines read:", ...anchor.text.split("\n").map((line) => `  | ${line}`)];
 }
 
 function conversation(thread: Thread): string[] {
   const earlier = thread.messages.slice(0, -1).map((m) => `  ${m.role === "user" ? "user" : "you"}: ${m.text}`);
+
   return earlier.length ? ["Thread so far:", ...earlier] : [];
 }
 
@@ -63,6 +69,7 @@ function questionInstruction(thread: QuestionThread): string {
   if (thread.preset === "search") {
     return `Search the codebase for what the query describes, by meaning and not only by matching text; do not edit files. Answer with vantage_answer (threadId "${thread.id}"): one or two sentences of markdown, and a ref for every relevant location, best match first, each with a note on why it matches. Give refs only for code you read.`;
   }
+
   return `Read the code; do not edit files. Answer with vantage_answer (threadId "${thread.id}") in two to six sentences of markdown. Add refs for code locations the user should visit.`;
 }
 
@@ -81,6 +88,7 @@ export function question(state: ReviewState, thread: QuestionThread): string {
 
 function requestLines(request: ChangeRequest): string[] {
   const text = request.anchor?.text.trim() ? ` · the lines read: ${JSON.stringify(request.anchor.text.split("\n")[0].trim())}` : "";
+
   return [
     `- ${request.id} at ${where(request.anchor)}${text}`,
     ...(request.lens ? [`  lens: ${request.lens}`] : []),
@@ -114,12 +122,15 @@ export function walkthrough(state: ReviewState, request: TourRequest): string {
 
 function comparisonRule(state: ReviewState, request: TourRequest): string {
   const typed = request.comparison;
+
   if (typed?.base) {
     return `Compare ${typed.base} against ${typed.target ?? "the working tree"}, as the user asked.`;
   }
+
   if (state.base) {
     return `Compare the review base against its target: ${diffCommand(state.base)}.`;
   }
+
   return "Choose the comparison from the request; with nothing named, compare HEAD against the working tree.";
 }
 

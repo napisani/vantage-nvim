@@ -1,98 +1,113 @@
-// Test-only: hosts the real pi-vantage-nvim review and socket for the Lua
-// suite, with the test playing the agent. Usage: node extension_host.ts <workspace>
-// stdin: one JSON command per line, { op, params }; stdout: one JSON event per line.
-import { execFile } from "node:child_process";
-import * as readline from "node:readline";
-import { promisify } from "node:util";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
-import type { Json } from "../../../pi-vantage-nvim/actions.ts";
-import { Review, type PiPort, type VantageDetails } from "../../../pi-vantage-nvim/review.ts";
+import { Config, DateTime, Effect, Exit, Ref, Schema, Scope, Stream } from "effect";
+import { rejection } from "../../../pi-vantage-nvim/contracts.ts";
+import { runGit } from "../../../pi-vantage-nvim/git.ts";
+import { DetailsSchema, Review, reviewLayer, type PiPort } from "../../../pi-vantage-nvim/review.ts";
 import { socketPath, startServer } from "../../../pi-vantage-nvim/server.ts";
 import { emptyState } from "../../../pi-vantage-nvim/state.ts";
 import { TOOLS } from "../../../pi-vantage-nvim/tools.ts";
 
-type HostEvent =
-  | { event: "ready"; socket: string }
-  | { event: "message"; content: string; details: VantageDetails; inform: boolean }
-  | { event: "result"; op: string; ok: true; text: string }
-  | { event: "result"; op: string; ok: false; error: string }
-  | { event: "stopped" };
+class FixtureInputError extends Schema.TaggedError<FixtureInputError>()("FixtureInputError", { message: Schema.String }) {}
 
-const Command = Type.Object({ op: Type.String(), params: Type.Optional(Type.Unknown()) });
+const HostEvent = Schema.Union([
+  Schema.Struct({ event: Schema.Literal("ready"), socket: Schema.String }),
+  Schema.Struct({ event: Schema.Literal("message"), content: Schema.String, details: DetailsSchema, inform: Schema.Boolean }),
+  Schema.Struct({ event: Schema.Literal("result"), op: Schema.String, ok: Schema.Literal(true), text: Schema.String }),
+  Schema.Struct({ event: Schema.Literal("result"), op: Schema.String, ok: Schema.Literal(false), error: Schema.String }),
+  Schema.Struct({ event: Schema.Literal("stopped") }),
+]);
 
-const run = promisify(execFile);
-const workspace = process.argv[2];
-let sessionId = process.env.VANTAGE_TEST_SESSION ?? "session-1";
+const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ op: Schema.String, params: Schema.optional(Schema.Json) })));
+const encode = Schema.encodeEffect(Schema.fromJsonString(HostEvent));
 
-function emit(event: HostEvent): void {
-  process.stdout.write(`${JSON.stringify(event)}\n`);
-}
+const emit = (event: typeof HostEvent.Type) => encode(event).pipe(
+  Effect.orDie,
+  Effect.map((line) => { process.stdout.write(`${line}\n`); }),
+);
 
-const port: PiPort = {
-  sendMessage: (content, details) => emit({ event: "message", content, details, inform: false }),
-  inform: (content, details) => emit({ event: "message", content, details, inform: true }),
-  appendEntry: () => undefined,
-  activateTools: () => undefined,
-  session: () => ({ id: sessionId, name: "test agent" }),
-  skills: () => [{ name: "tdd", description: "Test first" }],
-  now: () => new Date().toISOString(),
-  git: async (args) => (await run("git", ["-C", workspace, ...args])).stdout.trim(),
-};
+const main = Effect.gen(function* () {
+  const workspace = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(process.argv[2]);
+  const sessionId = yield* Config.String("VANTAGE_TEST_SESSION").pipe(Config.withDefault("session-1"));
+  const file = yield* socketPath(workspace);
+  const outer = yield* Scope.Scope;
 
-let review = new Review(port, emptyState(sessionId));
-const file = socketPath(workspace);
-const serve = () => startServer({ socketPath: file, workspaceRoot: workspace, review: () => review, session: () => port.session() });
-let close = await serve();
+  const serve = Effect.fnUntraced(function*(id: string) {
+    const port: PiPort = {
+      sendMessage: (content, details) => emit({ event: "message", content, details, inform: false }),
+      inform: (content, details) => emit({ event: "message", content, details, inform: true }),
+      appendEntry: () => Effect.void,
+      activateTools: () => Effect.void,
+      session: Effect.succeed({ id, name: "test agent" }),
+      skills: Effect.succeed([{ name: "tdd", description: "Test first" }]),
+      now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+      git: (args) => runGit(workspace, args),
+    };
 
-/** What Pi does on /new: shut the server down, start a new session, serve it on the same socket. */
-async function switchSession(next: string): Promise<string> {
-  await close();
-  sessionId = next;
-  review = new Review(port, emptyState(sessionId));
-  close = await serve();
-  return sessionId;
-}
+    const scope = yield* Scope.fork(outer);
+    const review = yield* Review.pipe(Effect.provide(reviewLayer(port, emptyState(id))));
+    yield* Scope.provide(startServer({ socketPath: file, workspaceRoot: workspace, review: Effect.succeed(review), session: port.session }), scope);
 
-/** Test ops name the tools without their prefix, e.g. requestUpdate for vantage_request_update. */
-function toolFor(op: string) {
-  const name = `vantage_${op.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`;
-  return TOOLS.find((t) => t.name === name);
-}
+    return { review, scope };
+  });
 
-async function perform(op: string, params: Json): Promise<string> {
-  if (op === "busy") {
-    review.setBusy(params === true);
-    return "ok";
-  }
-  if (op === "switchSession") {
-    return switchSession(String(params));
-  }
-  const tool = toolFor(op);
-  if (!tool) {
-    throw new Error(`unknown op ${op}`);
-  }
-  // Goes through the same schema check Pi applies before a real tool call.
-  return tool.run(review, params);
-}
+  const active = yield* Ref.make(yield* serve(sessionId));
 
-readline.createInterface({ input: process.stdin }).on("line", async (line) => {
-  const command: unknown = JSON.parse(line);
-  if (!Value.Check(Command, command)) {
-    return;
-  }
-  if (command.op === "stop") {
-    await close();
-    emit({ event: "stopped" });
-    process.exit(0);
-  }
-  try {
-    // SAFETY: the params came from JSON.parse, so they are plain JSON.
-    const text = await perform(command.op, command.params as Json);
-    emit({ event: "result", op: command.op, ok: true, text });
-  } catch (error) {
-    emit({ event: "result", op: command.op, ok: false, error: error instanceof Error ? error.message : String(error) });
-  }
+  const perform = Effect.fnUntraced(function*(op: string, params: Schema.Json | undefined) {
+    const { review, scope } = yield* Ref.get(active);
+
+    if (op === "busy") {
+      yield* review.setBusy(params === true);
+
+      return "ok";
+    }
+
+    if (op === "switchSession") {
+      yield* Scope.close(scope, Exit.void);
+      const next = String(params);
+      yield* Ref.set(active, yield* serve(next));
+
+      return next;
+    }
+
+    const name = `vantage_${op.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`;
+    const tool = TOOLS.find((t) => t.name === name);
+
+    if (!tool) {
+      return yield* rejection("invalid", `unknown op ${op}`);
+    }
+
+    return yield* tool.run(review, params ?? null);
+  });
+
+  yield* emit({ event: "ready", socket: file });
+  yield* Stream.fromAsyncIterable<Uint8Array, FixtureInputError>(process.stdin, () => new FixtureInputError({ message: "Could not read fixture commands" })).pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runForEachWhile(Effect.fnUntraced(function*(line) {
+      const command = yield* decode(line).pipe(Effect.catchTag("SchemaError", () => Effect.void));
+
+      if (!command) {
+        return true;
+      }
+
+      if (command.op === "stop") {
+        const { scope } = yield* Ref.get(active);
+        yield* Scope.close(scope, Exit.void);
+        yield* emit({ event: "stopped" });
+
+        return false;
+      }
+
+      yield* perform(command.op, command.params).pipe(
+        Effect.flatMap((text) => emit({ event: "result", op: command.op, ok: true, text })),
+        Effect.catchTags({
+          ReviewError: (error) => emit({ event: "result", op: command.op, ok: false, error: error.message }),
+          SocketError: (error) => emit({ event: "result", op: command.op, ok: false, error: error.message }),
+        }),
+      );
+
+      return true;
+    })),
+  );
 });
 
-emit({ event: "ready", socket: file });
+await Effect.runPromise(Effect.scoped(main));
