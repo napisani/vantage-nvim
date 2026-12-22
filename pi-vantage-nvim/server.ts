@@ -4,6 +4,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { Cause, Effect, Queue, Ref, Schema, Stream } from "effect";
 import { decodeAction } from "./actions.ts";
+import { frameChunk, oversized } from "./frame-chunk.ts";
 import type { ErrorCode } from "./contracts.ts";
 import { decodeEnvelope, encodeWire, MAX_LINE_BYTES, PROTOCOL_VERSION, type ClientEnvelope, type ServerMessage } from "./protocol.ts";
 import type { Client, ReviewOperations } from "./review.ts";
@@ -60,28 +61,17 @@ function listen(server: Server, path: string) {
   });
 }
 
-const oversized = Symbol("oversized frame");
-
 export function frames(chunks: Stream.Stream<string, SocketError>): Stream.Stream<string | typeof oversized, SocketError> {
   return chunks.pipe(Stream.mapAccumArray<string, string, string | typeof oversized>(() => "", (pending, chunks) => {
     const output: (string | typeof oversized)[] = [];
 
     for (const chunk of chunks) {
-      const parts = `${pending}${chunk}`.split("\n");
-      pending = parts.pop() ?? "";
+      const [partial, frames] = frameChunk(pending, chunk, MAX_LINE_BYTES, Buffer.byteLength);
+      output.push(...frames);
+      pending = partial;
 
-      for (const line of parts) {
-        if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
-          return ["", [...output, oversized]];
-        }
-
-        if (line.trim()) {
-          output.push(line);
-        }
-      }
-
-      if (Buffer.byteLength(pending) > MAX_LINE_BYTES) {
-        return ["", [...output, oversized]];
+      if (frames.includes(oversized)) {
+        break;
       }
     }
 

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Result, Schema } from "effect";
 import legacy from "./fixtures/review-v1.json" with { type: "json" };
 import { emptyState, reduce } from "../state.ts";
-import { ReviewState, type QuestionThread, type ReviewEvent } from "../events.ts";
+import { ReviewState, type QuestionThread, type ReviewEvent, type ThreadId } from "../events.ts";
 import { replay } from "../store.ts";
 
 const apply = (state: ReviewState, event: ReviewEvent) => Result.getOrThrow(reduce(state, event));
@@ -79,6 +79,29 @@ test("a change request moves pending, sent, working, done; a follow-up returns i
   assert.equal(state.threads[0].status, "pending");
 });
 
+test("a rejected batch never advances the revision or applies its earlier updates", () => {
+  const batches: ThreadId[][] = [["R1", "R9"], ["R9", "R1"], ["R1", "R1"]];
+
+  for (const ids of batches) {
+    const state = apply(emptyState(), {
+      type: "thread.created",
+      thread: { id: "R1", kind: "change", status: "sent", messages: [{ role: "user", text: "fix", at }], resolved: false, createdAt: at, updatedAt: at },
+      at,
+    });
+
+    const prior = structuredClone(state);
+
+    const event: ReviewEvent = {
+      type: "requests.updated",
+      updates: ids.map((requestId) => ({ requestId, status: "declined", reply: "not needed" })),
+      at,
+    };
+
+    assert.equal(Result.isFailure(reduce(state, event)), true);
+    assert.deepEqual(state, prior);
+  }
+});
+
 test("recall moves only sent requests back to pending", () => {
   let state = apply(emptyState(), {
     type: "thread.created",
@@ -133,6 +156,70 @@ test("replay rebuilds the same state and skips events the reducer rejects", () =
   assert.equal(state.base, null);
   assert.equal(state.revision, 2);
   assert.equal(state.agent.sessionId, "s");
+});
+
+test("bounded reducer traces preserve counters and match session replay after rejected events", () => {
+  const start: ReviewEvent = {
+    type: "thread.created",
+    thread: { id: "R4", kind: "change", status: "pending", messages: [{ role: "user", text: "fix", at }], resolved: false, createdAt: at, updatedAt: at },
+    at,
+  };
+
+  const events: ReviewEvent[] = [
+    start,
+    { type: "thread.edited", id: "R4", text: "revise", at },
+    { type: "round.sent", round: 2, ids: ["R4"], at },
+    { type: "round.recalled", ids: ["R4"], at },
+    { type: "thread.cancelled", id: "R4", at },
+    { type: "thread.deleted", id: "R4" },
+    { type: "message.queued", messageId: "m3", ids: ["R4"] },
+    { type: "message.delivered", messageId: "m3", at },
+    { type: "requests.updated", updates: [{ requestId: "R4", status: "done", reply: "fixed" }], at },
+  ];
+
+  function explore(state: ReviewState, history: ReviewEvent[], remaining: number, choices: readonly ReviewEvent[]) {
+    if (remaining === 0) {
+      assert.deepEqual(replay(history, "fixture"), state);
+
+      return;
+    }
+
+    for (const event of choices) {
+      const result = reduce(state, event);
+      const next = Result.isSuccess(result) ? result.success : state;
+
+      assert.equal(next.revision, state.revision + Number(Result.isSuccess(result)));
+      assert.ok(next.nextId.R >= state.nextId.R && next.nextId.message >= state.nextId.message);
+      assert.ok(next.round >= state.round);
+
+      if (Result.isSuccess(result) && event.type === "round.recalled") {
+        const thread = next.threads.find((t) => t.id === "R4");
+
+        assert.ok(thread?.kind === "change" && thread.status === "pending" && thread.round === undefined);
+      }
+
+      explore(next, [...history, event], remaining - 1, choices);
+    }
+  }
+
+  explore(apply(emptyState("fixture"), start), [start], 3, events);
+
+  const navigation: ReviewEvent[] = [
+    { type: "thread.created", thread: { id: "Q1", kind: "question", status: "sent", messages: [{ role: "user", text: "why?", at }], resolved: false, createdAt: at, updatedAt: at }, at },
+    { type: "thread.followUp", id: "Q1", text: "more", at },
+    { type: "thread.resolved", id: "Q1", resolved: true, at },
+    { type: "threads.clearResolved", at },
+    { type: "message.withdrawn", messageId: "m3", ids: ["R4"] },
+    { type: "answer.posted", id: "Q1", text: "because", refs: [], at },
+    { type: "tour.published", tour: { id: "tour-1", kind: "walkthrough", title: "Tour", summary: "summary", stops: [], createdAt: at }, at },
+    { type: "tours.cleared", kind: "walkthrough", at },
+    { type: "base.set", base: { ref: "main", mergeBase: "c".repeat(40), target: { kind: "worktree" } }, at },
+    { type: "base.cleared", at },
+    { type: "turn.started", turn: { n: 1, prompt: "review", start: "a".repeat(40), startedAt: at } },
+    { type: "turn.ended", n: 1, end: "b".repeat(40), at },
+  ];
+
+  explore(emptyState("fixture"), [], 3, navigation);
 });
 
 test("session entries from the pre-Effect extension replay to the same review", () => {

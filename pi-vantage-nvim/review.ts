@@ -6,13 +6,10 @@ import type { GitError } from "./git.ts";
 import type { AnnotateRequest, ClientAction } from "./actions.ts";
 import * as messages from "./messages.ts";
 import type { ServerMessage } from "./protocol.ts";
-import {
-  changeOf,
-  isOpen,
-  prefixOf,
-  threadOf,
-  undeliveredFor,
-} from "./state.ts";
+import { changeOf, prefixOf, threadOf } from "./state.ts";
+import { withdrawals } from "./outbox.ts";
+import { isOpen } from "./thread-status.ts";
+import { pendingRoundIds, recallRoundPlan } from "./round-requests.ts";
 import {
   type ChangeRequest,
   type CodeRef,
@@ -128,18 +125,6 @@ function messageFor(thread: Thread): (state: ReviewState) => string {
       case "diffTour": return messages.diffTour(state, current);
     }
   };
-}
-
-function withdrawals(state: ReviewState, ids: ThreadId[]): ReviewEvent[] {
-  const byMessage = new Map<string, ThreadId[]>();
-
-  for (const id of ids) {
-    for (const { messageId } of undeliveredFor(state, id)) {
-      byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), id]);
-    }
-  }
-
-  return [...byMessage].map(([messageId, withdrawn]) => ({ type: "message.withdrawn", messageId, ids: withdrawn }));
 }
 
 const prepareStops = Effect.fnUntraced(function*(stops: readonly StopInput[]) {
@@ -309,14 +294,14 @@ const makeReview = Effect.fn("makeReview")(function*(port: PiPort, initial: Revi
   });
 
   const sendRound = Effect.fnUntraced(function*(at: Iso) {
-    const pending = (yield* store.state).threads.filter((t): t is ChangeRequest => t.kind === "change" && t.status === "pending");
+    const state = yield* store.state;
+    const ids = pendingRoundIds(state.threads);
 
-    if (!pending.length) {
+    if (!ids.length) {
       return yield* rejection("invalid", "no pending change requests to send");
     }
 
-    const ids = pending.map((t) => t.id);
-    const number = (yield* store.state).round + 1;
+    const number = state.round + 1;
     (yield* send([{ type: "round.sent", round: number, ids, at }], ids, (state) =>
       messages.round(
         state,
@@ -327,20 +312,18 @@ const makeReview = Effect.fn("makeReview")(function*(port: PiPort, initial: Revi
   });
 
   const recall = Effect.fnUntraced(function*(at: Iso) {
-    const sent = (yield* store.state).threads.filter((t): t is ChangeRequest => t.kind === "change" && isOpen(t));
+    const state = yield* store.state;
+    const plan = recallRoundPlan(state.threads);
 
-    if (!sent.length) {
+    if (plan.kind === "empty") {
       return yield* rejection("invalid", "no sent change requests to recall");
     }
 
-    const working = sent.filter((t) => t.status === "working").map((t) => t.id);
-
-    if (working.length) {
-      return yield* rejection("busy-recall", `the agent already started ${working.join(", ")}; cancel instead`);
+    if (plan.kind === "busy") {
+      return yield* rejection("busy-recall", `the agent already started ${plan.ids.join(", ")}; cancel instead`);
     }
 
-    const ids = sent.map((t) => t.id);
-    yield* store.dispatch({ type: "round.recalled", ids, at }, ...withdrawals(yield* store.state, ids));
+    yield* store.dispatch({ type: "round.recalled", ids: plan.ids, at }, ...withdrawals(state, plan.ids));
   });
 
   const cancel = Effect.fnUntraced(function*(id: ThreadId, at: Iso) {

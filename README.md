@@ -445,6 +445,24 @@ seam on the detection side.
 
 ## Development
 
+From the monorepo root, run `make test-tla FILTER=vantage-nvim` to check the
+[one-request round model](tla/review-round.tla.ts). It abstracts queueing,
+recall, delivery, and cancellation; it does not load the reducer or start
+Pi. [Request status](tla/request-status.tla.ts) does call the production
+status and withdrawal selectors on bounded outbox states.
+[Outbox delivery](tla/outbox-delivery.tla.ts) drives production delivery and
+withdrawal across two requests and two sends. The
+[Pi port regression](pi-vantage-nvim/test/review.test.ts) replays the recalled
+message before the replacement, with one of the requests cancelled.
+[Round requests](tla/round-requests.tla.ts) checks the production send and recall
+selection, including all-or-nothing recall when any request is already working.
+[Socket framing](tla/socket-frames.tla.ts) checks every split of short ASCII
+streams, including oversized lines. The [native reducer tests](pi-vantage-nvim/test/state.test.ts)
+check atomic rejection of invalid batches and compare the full reducer with
+session replay across 2,457 traces. Socket suites cover the real host and Lua
+client.
+
+
 ```bash
 mise install
 mise exec -- npm install

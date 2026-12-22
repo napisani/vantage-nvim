@@ -158,6 +158,44 @@ testEffect("recall pulls back a sent round before the agent starts and refuses a
   yield* expectReviewError(review.handleAction(client, yield* decodeAction({ type: "recallRound" })), { code: "busy-recall" });
 }));
 
+testEffect("a working request prevents partial recall of another sent round", Effect.gen(function* () {
+  const { pi, review, client } = yield* setup();
+  yield* review.handleAction(client, yield* decodeAction({ type: "request", text: "first", sendNow: true }));
+  yield* review.delivered(pi.last().details);
+  yield* review.handleAction(client, yield* decodeAction({ type: "request", text: "second", sendNow: true }));
+  yield* review.handleAction(client, yield* decodeAction({ type: "request", text: "keep pending" }));
+
+  const before = client.lastState();
+
+  yield* expectReviewError(review.handleAction(client, yield* decodeAction({ type: "recallRound" })), { code: "busy-recall" });
+  assert.equal(client.lastState().revision, before.revision);
+  assert.deepEqual(client.lastState().threads.map((thread) => thread.status), ["working", "sent", "pending"]);
+
+  yield* review.handleAction(client, yield* decodeAction({ type: "cancel", threadId: "R1" }));
+  yield* review.handleAction(client, yield* decodeAction({ type: "recallRound" }));
+  assert.deepEqual(client.lastState().threads.map((thread) => thread.status), ["cancelled", "pending", "pending"]);
+}));
+
+testEffect("late delivery of a recalled round cannot start its replacement requests", Effect.gen(function* () {
+  const { pi, review, client } = yield* setup();
+  yield* review.handleAction(client, yield* decodeAction({ type: "request", text: "first" }));
+  yield* review.handleAction(client, yield* decodeAction({ type: "request", text: "second" }));
+  yield* review.handleAction(client, yield* decodeAction({ type: "sendRound" }));
+  const recalled = pi.last();
+
+  yield* review.handleAction(client, yield* decodeAction({ type: "recallRound" }));
+  yield* review.handleAction(client, yield* decodeAction({ type: "sendRound" }));
+  const replacement = pi.last();
+
+  yield* review.handleAction(client, yield* decodeAction({ type: "cancel", threadId: "R2" }));
+  yield* review.delivered(recalled.details);
+  yield* review.delivered(recalled.details);
+  assert.deepEqual(client.lastState().threads.map((thread) => thread.status), ["sent", "cancelled"]);
+
+  yield* review.delivered(replacement.details);
+  assert.deepEqual(client.lastState().threads.map((thread) => thread.status), ["working", "cancelled"]);
+}));
+
 testEffect("walkthrough requests publish tours; an unrequested tour is flagged", Effect.gen(function* () {
   const { pi, review, client } = (yield* setup());
   yield* review.handleAction(client, (yield* decodeAction({ type: "walkthrough", text: "how does upload work?" })));

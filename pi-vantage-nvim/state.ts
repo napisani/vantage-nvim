@@ -1,6 +1,8 @@
 import { Match, Result } from "effect";
 import { rejection } from "./contracts.ts";
-import type { Iso, Outgoing, RequestUpdate, ReviewEvent, ReviewState, Thread, ThreadId, ThreadKind } from "./events.ts";
+import { applyDelivery, applyWithdrawal } from "./outbox.ts";
+import { isOpen, isSettled } from "./thread-status.ts";
+import type { Iso, RequestUpdate, ReviewEvent, ReviewState, Thread, ThreadKind } from "./events.ts";
 
 /** Turns kept in state; older snapshots stay in git until their refs expire. */
 export const MAX_TURNS = 50;
@@ -37,17 +39,6 @@ export const threadOf = (state: ReviewState, id: string) => Result.gen(function*
   return thread;
 });
 
-
-/** Statuses where the agent owes nothing and the user has nothing queued. */
-const SETTLED = new Set(["answered", "done", "declined", "needs-input", "failed", "cancelled"]);
-
-export function isOpen(thread: Thread): boolean {
-  return thread.status === "sent" || thread.status === "working";
-}
-
-export function isSettled(thread: Thread): boolean {
-  return SETTLED.has(thread.status);
-}
 
 export const changeOf = (state: ReviewState, id: string) => Result.gen(function* () {
   const thread = (yield* threadOf(state, id));
@@ -153,15 +144,6 @@ const publishTour = (state: ReviewState, event: Extract<ReviewEvent, { type: "to
 });
 
 
-function outgoingOf(state: ReviewState, messageId: string): Outgoing | undefined {
-  return state.outbox.find((m) => m.messageId === messageId);
-}
-
-/** Delivered messages matter only while they carry a withdrawal the agent must keep seeing. */
-function pruneOutbox(state: ReviewState): void {
-  state.outbox = state.outbox.filter((m) => !m.delivered || m.withdrawn.length > 0);
-}
-
 const applied = Result.succeed(undefined);
 
 const applyEvent = (state: ReviewState, event: ReviewEvent) => Match.value(event).pipe(Match.discriminatorsExhaustive("type")({
@@ -246,33 +228,12 @@ const applyEvent = (state: ReviewState, event: ReviewEvent) => Match.value(event
     return applied;
   },
   "message.delivered": (e) => {
-    const message = outgoingOf(state, e.messageId);
-
-    if (!message || message.delivered) {
-      return applied;
-    }
-
-    message.delivered = true;
-
-    for (const id of message.ids) {
-      const thread = state.threads.find((t) => t.id === id);
-
-      if (thread && thread.status === "sent" && !message.withdrawn.includes(id)) {
-        thread.status = "working";
-        thread.updatedAt = e.at;
-      }
-    }
-
-    pruneOutbox(state);
+    applyDelivery(state, e.messageId, e.at);
 
     return applied;
   },
   "message.withdrawn": (e) => {
-    const message = outgoingOf(state, e.messageId);
-
-    if (message && !message.delivered) {
-      message.withdrawn = [...new Set([...message.withdrawn, ...e.ids])];
-    }
+    applyWithdrawal(state, e.messageId, e.ids);
 
     return applied;
   },
@@ -332,8 +293,3 @@ export const reduce = (state: ReviewState, event: ReviewEvent) => Result.gen(fun
 
   return next;
 });
-
-/** Outgoing messages that still carry the given thread, undelivered. */
-export function undeliveredFor(state: ReviewState, id: ThreadId): Outgoing[] {
-  return state.outbox.filter((m) => !m.delivered && m.ids.includes(id) && !m.withdrawn.includes(id));
-}
